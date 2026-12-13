@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Мессенджер</string>
+    <string name="channel_messages_name">Сообщения</string>
+    <string name="channel_messages_desc">Уведомления о новых сообщениях</string>
+</resources>

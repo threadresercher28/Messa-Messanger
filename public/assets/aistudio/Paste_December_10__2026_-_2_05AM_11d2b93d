@@ -1,0 +1,2240 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Мессенджер в стиле Telegram — только сетевая переписка. Весь UI на HTML/CSS.
+Отправка в реальные чаты требует сетевого режима; «Избранное» — локальное хранилище.
+Никаких автоматических ответов, шаблонов или автоматических смен статуса на «прочитано»."""
+
+import base64
+import datetime
+import html
+import json
+import mimetypes
+import os
+import re
+import shutil
+import sys
+import urllib.parse
+import uuid
+
+from PyQt5.QtCore import QByteArray, QFile, QIODevice, QObject, Qt, QTimer, QUrl, pyqtSlot
+from PyQt5.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
+from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PyQt5.QtWebChannel import QWebChannel
+from PyQt5.QtWebEngineWidgets import QWebEnginePage, QWebEngineSettings, QWebEngineView
+from PyQt5.QtWidgets import QApplication, QFileDialog, QMainWindow, QSystemTrayIcon
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_FILE = os.path.join(BASE_DIR, "messenger_data.json")
+MEDIA_DIR = os.path.join(BASE_DIR, "messenger_media")
+DEFAULT_SERVER = "localhost:8765"
+MAX_NET_FILE = 5 * 1024 * 1024
+SAVED_ID = "saved"
+
+AV_COLORS = ["av0", "av1", "av2", "av3", "av4", "av5", "av6"]
+REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👎"]
+EMOJIS = ["😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "😉", "😊", "😇", "🥰", "😍",
+          "🤩", "😘", "😋", "😎", "🤔", "🤗", "🤫", "🤭", "😏", "😴", "😢", "😭", "😤", "😡",
+          "🥳", "😱", "👍", "👎", "👏", "🙏", "💪", "🤝", "👌", "✌️", "🎉", "🔥", "❤️", "💔",
+          "⭐", "✅", "❌", "⚡", "☀️", "🌙", "🍕", "☕", "🎵", "📷", "💻", "🎁", "🚀", "💯"]
+MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
+          "сентября", "октября", "ноября", "декабря"]
+WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+
+ICONS = {
+    "MENU": '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>',
+    "SEARCH": '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/></svg>',
+    "BACK": '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M15 4l-8 8 8 8 1.4-1.4L9.8 12l6.6-6.6z"/></svg>',
+    "DOTS": '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>',
+    "UP": '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 8l-6 6 1.4 1.4 4.6-4.6 4.6 4.6L18 14z"/></svg>',
+    "DOWN": '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 16l6-6-1.4-1.4-4.6 4.6-4.6-4.6L6 10z"/></svg>',
+    "CLIP": '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 11.5l-8.6 8.6a5 5 0 01-7.1-7.1l8.6-8.6a3.3 3.3 0 014.7 4.7l-8.6 8.6a1.7 1.7 0 01-2.4-2.4l8-8"/></svg>',
+    "SMILE": '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2" stroke-linecap="round"/><circle cx="9" cy="9.5" r="1" fill="currentColor"/><circle cx="15" cy="9.5" r="1" fill="currentColor"/></svg>',
+    "SEND": '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M3 20.5V14l9-2-9-2V3.5L22 12z"/></svg>',
+    "REPLY": '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/></svg>',
+    "EDIT": '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.2V21h3.8L17.8 9.9l-3.8-3.8zM20.7 7a1 1 0 000-1.4l-2.3-2.3a1 1 0 00-1.4 0l-1.8 1.8 3.8 3.8z"/></svg>',
+    "FILE": '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zm-1 7V3.5L18.5 9z"/></svg>',
+    "BOOKMARK": '<svg width="26" height="26" viewBox="0 0 24 24" fill="#fff"><path d="M17 3H7a2 2 0 00-2 2v16l7-3 7 3V5a2 2 0 00-2-2z"/></svg>',
+    "PIN": '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M16 9V4h1V2H7v2h1v5l-2 2v2h5.2v7h1.6v-7H18v-2z"/></svg>',
+    "MUTE": '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M16.5 12A4.5 4.5 0 0014 8v2.2l2.4 2.4c.1-.2.1-.4.1-.6zM19 12c0 .9-.2 1.8-.5 2.6l1.5 1.5A8.8 8.8 0 0021 12a9 9 0 00-7-8.8v2.1c2.9.9 5 3.5 5 6.7zM4.3 3L3 4.3 7.7 9H3v6h4l5 5v-6.7l4.3 4.3c-.7.5-1.4.9-2.3 1.2v2a9 9 0 003.7-1.8l2 2 1.3-1.3-9-9zM12 4L9.9 6.1 12 8.2z"/></svg>',
+}
+TICK_SENDING = '<svg class="tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="7" cy="7" r="5.5"/><path d="M7 4v3.2l2 1.2"/></svg>'
+TICK_ONE = '<svg class="tick" width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.5l3 3L11 2.5"/></svg>'
+TICK_TWO = '<svg class="tick" width="18" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 6.5l3 3L10.5 2.5"/><path d="M8 9.5L15.5 2.5"/></svg>'
+TICK_ERR = '<svg class="tick err" width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="currentColor"/><path d="M7 3.5v4.2M7 9.6v.6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>'
+
+
+PAGE = r"""<!DOCTYPE html>
+<html lang="ru"><head><meta charset="UTF-8"><title>Мессенджер</title>
+<style>
+:root{--bg:#0e1621;--panel:#17212b;--panel2:#1e2c3a;--hover:#202b36;--active:#2b5278;--text:#f5f5f5;
+--dim:#7f91a4;--accent:#5288c1;--link:#6ab3f3;--out:#2b5278;--in:#182533;--field:#242f3d;--line:#0b1118;
+--meta-in:#6d7f8f;--meta-out:#7da8d3;--tick:#6ab3f3;--danger:#ec3942;--shadow:0 6px 24px rgba(0,0,0,.45);
+--wall:radial-gradient(circle at 25% 20%,#172534 0,#0e1621 65%);--sel:rgba(106,179,243,.28);
+--radius:15px;--msize:14px}
+body.light{--bg:#fff;--panel:#fff;--panel2:#fff;--hover:#f4f4f5;--active:#3390ec;--text:#000;--dim:#707579;
+--accent:#3390ec;--link:#3390ec;--out:#effdde;--in:#fff;--field:#f1f1f1;--line:#dadce0;--meta-in:#a1aab3;
+--meta-out:#4fae4e;--tick:#4fae4e;--shadow:0 6px 24px rgba(0,0,0,.16);
+--wall:linear-gradient(160deg,#d9e6b8 0%,#b9d29a 50%,#9cc489 100%);--sel:rgba(51,144,236,.22)}
+*{margin:0;padding:0;box-sizing:border-box}
+::-webkit-scrollbar{width:6px;height:6px}::-webkit-scrollbar-thumb{background:rgba(128,140,155,.45);border-radius:3px}
+html,body{height:100%}
+body{font-family:"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--text);overflow:hidden;font-size:var(--msize)}
+svg{display:block}
+.app{display:flex;height:100%}
+.sidebar{width:340px;min-width:260px;background:var(--panel);display:flex;flex-direction:column;border-right:1px solid var(--line)}
+.side-head{display:flex;align-items:center;gap:8px;padding:8px 10px;position:relative}
+.ibtn{width:40px;height:40px;border:none;border-radius:50%;background:transparent;color:var(--dim);cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.ibtn:hover{background:var(--hover);color:var(--text)}
+.ibtn:focus-visible{outline:2px solid var(--accent)}
+.send{color:var(--accent)}.send:hover{color:var(--accent)}
+.search-wrap{flex:1;display:flex;align-items:center;gap:8px;background:var(--field);border-radius:20px;padding:0 12px;height:38px;color:var(--dim);border:2px solid transparent}
+.search-wrap:focus-within{border-color:var(--accent);background:var(--panel)}
+.search-wrap input{flex:1;background:transparent;border:none;color:var(--text);font-size:14px;outline:none;min-width:0}
+.clear{border:none;background:transparent;color:var(--dim);cursor:pointer;font-size:14px;display:none}
+.search-wrap.has .clear{display:block}
+.menu{display:none;position:absolute;top:52px;left:8px;background:var(--panel2);border-radius:10px;box-shadow:var(--shadow);padding:0 0 6px;min-width:260px;z-index:50;overflow:hidden}
+.menu.open{display:block}
+.menu div[data-act]{display:flex;align-items:center;gap:16px;padding:9px 18px;cursor:pointer}
+.menu div[data-act]:hover{background:var(--hover)}
+.mi{width:20px;text-align:center;color:var(--dim)}
+.me{padding:14px 18px 12px;border-bottom:1px solid var(--line);margin-bottom:6px;font-weight:600;font-size:15px}
+.me small{display:block;font-weight:400;color:var(--dim);font-size:13px;margin-top:2px}
+.chat-list{flex:1;overflow-y:auto;padding:0 6px 6px}
+.chat-item{display:flex;gap:10px;padding:7px 9px;cursor:pointer;border-radius:10px;align-items:center}
+.chat-item:hover{background:var(--hover)}
+.chat-item.active{background:var(--active);color:#fff}
+.chat-item.active .chat-time,.chat-item.active .chat-preview,.chat-item.active .pv-name,.chat-item.active .tick,.chat-item.active .pin-ic{color:rgba(255,255,255,.85)!important}
+.chat-item.active .badge{background:#fff;color:var(--active)}
+.avatar{width:54px;height:54px;border-radius:50%;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:20px;color:#fff;user-select:none}
+.avatar.sm{width:42px;height:42px;font-size:16px}
+.av0{background:linear-gradient(#ff885e,#ff516a)}.av1{background:linear-gradient(#ffcd6a,#ffa85c)}
+.av2{background:linear-gradient(#82b1ff,#665fff)}.av3{background:linear-gradient(#a0de7e,#54cb68)}
+.av4{background:linear-gradient(#53edd6,#28c9b7)}.av5{background:linear-gradient(#72d5fd,#2a9ef1)}
+.av6{background:linear-gradient(#e0a2f3,#d669ed)}.avs{background:linear-gradient(#72d5fd,#2a9ef1)}
+.chat-info{flex:1;min-width:0}
+.chat-row{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.chat-row+.chat-row{margin-top:3px}
+.chat-name{font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:4px;min-width:0}
+.chat-name span{overflow:hidden;text-overflow:ellipsis}
+.chat-time{font-size:12px;color:var(--dim);flex-shrink:0;display:flex;align-items:center;gap:3px}
+.chat-preview{color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.pv-name{color:var(--text)}.pv-draft{color:var(--danger)}
+.badge{background:var(--accent);color:#fff;font-size:12px;font-weight:600;min-width:22px;height:22px;border-radius:11px;display:flex;align-items:center;justify-content:center;padding:0 7px;flex-shrink:0}
+.badge.muted{background:#8a96a3}
+.pin-ic,.mute-ic{color:var(--dim);flex-shrink:0}
+.empty-list{padding:40px 16px;color:var(--dim);text-align:center;line-height:1.6}
+.main{flex:1;display:flex;flex-direction:column;position:relative;background:var(--wall);min-width:0}
+#chat-area{flex:1;display:flex;flex-direction:column;position:relative;min-height:0}
+.top{display:flex;align-items:center;background:var(--panel);border-bottom:1px solid var(--line);padding:0 8px;height:56px;flex-shrink:0}
+.back{display:none}
+#hdr{flex:1;display:flex;align-items:center;gap:12px;min-width:0;cursor:pointer;padding:0 8px;height:100%}
+.hdr-text{min-width:0}
+.peer-name{font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px}
+.peer-status{font-size:13px;color:var(--dim)}.peer-status.online{color:var(--link)}
+#nochat{flex:1;display:none;align-items:center;justify-content:center}
+#nochat span{background:rgba(0,0,0,.28);color:#fff;padding:6px 14px;border-radius:14px}
+body.no-chat #nochat{display:flex}body.no-chat #chat-area{display:none}
+.bar{display:none;align-items:center;gap:10px;padding:5px 10px 5px 14px;background:var(--panel);border-bottom:1px solid var(--line);flex-shrink:0}
+.bar.show{display:flex}
+.bar-line{width:2px;align-self:stretch;background:var(--accent);border-radius:1px}
+.bar-body{flex:1;min-width:0;cursor:pointer}
+.bar-title{font-size:13px;color:var(--link);font-weight:600}
+.bar-text{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#sinp{flex:1;background:var(--field);border:none;border-radius:16px;padding:8px 14px;color:var(--text);outline:none;font-size:14px}
+#scount{color:var(--dim);font-size:13px;min-width:56px;text-align:center}
+.messages{flex:1;overflow-y:auto;padding:10px max(14px,calc(50% - 380px)) 8px;display:flex;flex-direction:column}
+.date-sep{align-self:center;font-size:13px;font-weight:500;color:#fff;background:rgba(0,0,0,.32);padding:3px 10px;border-radius:12px;margin:8px 0;position:sticky;top:4px;z-index:2}
+body.light .date-sep{background:rgba(0,0,0,.2)}
+.unread-sep{align-self:stretch;text-align:center;font-size:13px;color:var(--dim);background:var(--panel);margin:8px 0;padding:4px 0;border-radius:6px}
+.row{display:flex;flex-direction:column;margin-top:2px}
+.row.gap{margin-top:8px}
+.row.out{align-items:flex-end}.row.in{align-items:flex-start}
+.message{position:relative;max-width:min(480px,80%);min-width:60px;padding:6px 10px 7px;border-radius:var(--radius);line-height:1.35;overflow-wrap:anywhere;box-shadow:0 1px 1px rgba(0,0,0,.15)}
+.message.in{background:var(--in)}.message.out{background:var(--out)}
+.message.in.tail{border-bottom-left-radius:4px}.message.out.tail{border-bottom-right-radius:4px}
+.message.flash{animation:fl 1.6s}
+@keyframes fl{0%,60%{box-shadow:0 0 0 999px var(--sel) inset}100%{box-shadow:0 1px 1px rgba(0,0,0,.15)}}
+.text{white-space:pre-wrap}
+.text a{color:var(--link)}
+.out .text a{color:inherit;text-decoration:underline}
+.text code{font-family:Consolas,"Courier New",monospace;font-size:.92em;background:rgba(127,127,127,.18);padding:1px 4px;border-radius:4px}
+.text pre{font-family:Consolas,"Courier New",monospace;font-size:.9em;background:rgba(127,127,127,.15);padding:6px 8px;border-radius:6px;margin:3px 0;white-space:pre-wrap;border-left:3px solid var(--link)}
+.spoiler{background:var(--dim);color:transparent;border-radius:3px;cursor:pointer}
+.spoiler a{color:transparent}
+.spoiler.shown{background:transparent;color:inherit;cursor:text}
+.meta{position:absolute;right:9px;bottom:5px;font-size:12px;display:flex;align-items:center;gap:3px;user-select:none;white-space:nowrap}
+.in .meta{color:var(--meta-in)}.out .meta{color:var(--meta-out)}
+.tick{color:var(--tick)}.tick.err{color:var(--danger)}
+.spacer{display:inline-block;width:40px;height:10px}
+.spacer.s-out{width:60px}.spacer.s-ed{margin-left:68px}
+.sender{font-weight:600;font-size:13px;margin-bottom:2px}
+.sc0{color:#fc5c51}.sc1{color:#fa790f}.sc2{color:#895dd5}.sc3{color:#0fb297}.sc4{color:#00a0b5}.sc5{color:#3ca5ec}.sc6{color:#d54fa2}
+.fwd{font-size:13px;color:var(--link);margin-bottom:3px}
+.out .fwd{color:var(--meta-out)}
+.reply-quote{display:flex;flex-direction:column;border-left:3px solid var(--link);background:rgba(127,160,200,.13);padding:3px 8px;border-radius:4px;margin:2px 0 5px;cursor:pointer;font-size:13px;min-width:0}
+.reply-quote b{color:var(--link);font-weight:600}
+.out .reply-quote{border-color:var(--meta-out)}.out .reply-quote b{color:var(--meta-out)}
+.reply-quote span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.photo{display:block;max-width:100%;max-height:360px;border-radius:10px;margin-bottom:4px;cursor:pointer;min-width:120px}
+.file{display:flex;align-items:center;gap:10px;cursor:pointer;padding:2px 0 4px;min-width:200px}
+.file-ic{width:44px;height:44px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.file-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}
+.file-size{font-size:12px;color:var(--meta-in)}.out .file-size{color:var(--meta-out)}
+.reacts{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 2px}
+.react{background:rgba(127,160,200,.22);border-radius:12px;padding:2px 8px;font-size:13px;cursor:pointer;user-select:none}
+.react.mine{background:var(--accent);color:#fff}
+.message.jumbo{background:transparent;box-shadow:none;font-size:46px;line-height:1.15;padding:0 4px 20px}
+.message.jumbo .meta{background:rgba(0,0,0,.32);color:#fff;border-radius:10px;padding:1px 6px;bottom:0}
+.message.jumbo .meta .tick{color:#fff}
+.message.jumbo .spacer{display:none}
+.empty-chat{margin:auto;background:rgba(0,0,0,.28);color:#fff;padding:14px 20px;border-radius:16px;text-align:center;line-height:1.5}
+.scroll-btn{position:absolute;right:20px;bottom:84px;width:46px;height:46px;border-radius:50%;border:none;background:var(--panel);color:var(--dim);cursor:pointer;box-shadow:var(--shadow);display:none;align-items:center;justify-content:center;z-index:6}
+.scroll-btn.show{display:flex}
+.compose{background:var(--panel);border-top:1px solid var(--line);flex-shrink:0}
+.compose .bar{border-bottom:none;padding-top:7px}
+.input-row{display:flex;align-items:flex-end;gap:2px;padding:4px 8px;position:relative}
+#inp{flex:1;background:transparent;border:none;color:var(--text);font-size:15px;font-family:inherit;outline:none;resize:none;line-height:1.4;max-height:200px;padding:10px 6px;overflow-y:auto}
+#inp::placeholder{color:var(--dim)}
+.emoji-picker{display:none;position:absolute;bottom:56px;right:10px;background:var(--panel2);border-radius:12px;box-shadow:var(--shadow);padding:8px;z-index:30;width:330px;max-height:260px;overflow-y:auto}
+.emoji-picker.open{display:grid;grid-template-columns:repeat(8,1fr);gap:2px}
+.emoji-picker button{background:transparent;border:none;font-size:22px;cursor:pointer;padding:4px;border-radius:6px}
+.emoji-picker button:hover{background:var(--hover)}
+
+.modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:100;align-items:center;justify-content:center;backdrop-filter:blur(2px)}
+.modal-overlay.show{display:flex}
+.modal-box{background:var(--panel);border-radius:14px;padding:20px 24px;min-width:340px;max-width:520px;box-shadow:var(--shadow);color:var(--text)}
+.modal-title{font-size:17px;font-weight:600;margin-bottom:12px}
+.modal-body{color:var(--text);white-space:pre-wrap;margin-bottom:16px;line-height:1.5;font-size:14px}
+.modal-input-row{margin-bottom:16px}
+.modal-input-row textarea{width:100%;background:var(--field);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px 12px;font-family:inherit;font-size:14px;resize:vertical;min-height:40px;max-height:200px;outline:none}
+.modal-input-row textarea:focus{border-color:var(--accent)}
+.modal-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.modal-actions button,.settings-content button{padding:8px 18px;border:none;border-radius:8px;cursor:pointer;font-size:14px;font-family:inherit}
+.modal-actions .btn-primary,.settings-content .btn-primary{background:var(--accent);color:#fff}
+.modal-actions .btn-primary:hover,.settings-content .btn-primary:hover{filter:brightness(1.1)}
+.modal-actions .btn-secondary,.settings-content .btn-secondary{background:var(--field);color:var(--text);border:1px solid var(--line)}
+.modal-actions .btn-secondary:hover{background:var(--hover)}
+.modal-actions .btn-danger,.settings-content .btn-danger{background:var(--danger);color:#fff}
+
+.ctx-menu{display:none;position:fixed;background:var(--panel2);border-radius:10px;box-shadow:var(--shadow);padding:6px 0;min-width:210px;max-width:280px;z-index:200;color:var(--text)}
+.ctx-menu.show{display:block}
+.ctx-menu .ctx-item{padding:8px 16px;cursor:pointer;font-size:14px;display:flex;align-items:center;gap:10px}
+.ctx-menu .ctx-item:hover{background:var(--hover)}
+.ctx-menu .ctx-sep{height:1px;background:var(--line);margin:4px 0}
+.ctx-menu .ctx-reactions{display:flex;gap:2px;padding:6px 10px;flex-wrap:wrap}
+.ctx-menu .ctx-reactions button{background:transparent;border:none;font-size:20px;cursor:pointer;padding:4px 6px;border-radius:6px}
+.ctx-menu .ctx-reactions button:hover{background:var(--hover);transform:scale(1.15)}
+
+.settings-box{min-width:560px;max-width:720px;max-height:82vh;display:flex;flex-direction:column;padding:16px 0 16px 24px}
+.settings-box .modal-title{padding-right:24px}
+.settings-tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:12px;overflow-x:auto;padding:0 24px 8px 0}
+.settings-tabs::-webkit-scrollbar{height:3px}
+.stab-btn{background:transparent;border:none;color:var(--dim);padding:8px 12px;cursor:pointer;border-radius:8px;font-size:14px;white-space:nowrap;font-family:inherit}
+.stab-btn:hover{background:var(--hover);color:var(--text)}
+.stab-btn.active{background:var(--accent);color:#fff}
+.settings-content{flex:1;overflow-y:auto;padding:4px 24px 4px 0;min-height:220px}
+.settings-content .stab{display:flex;flex-direction:column;gap:12px}
+.settings-content label{display:flex;flex-direction:column;gap:4px;color:var(--dim);font-size:13px}
+.settings-content label>input[type="text"],.settings-content label>input[type="number"],
+.settings-content label>select,.settings-content label>textarea{
+    background:var(--field);border:1px solid var(--line);color:var(--text);padding:8px 10px;border-radius:8px;
+    font-size:14px;font-family:inherit;outline:none;color:var(--text);width:100%}
+.settings-content input:focus,.settings-content select:focus,.settings-content textarea:focus{border-color:var(--accent)}
+.settings-content .chk{flex-direction:row;align-items:center;gap:8px;color:var(--text);font-size:14px;cursor:pointer;padding:6px 0}
+.settings-content .chk input{margin:0;width:16px;height:16px;flex-shrink:0}
+.settings-content .hint{color:var(--dim);font-size:13px;line-height:1.5}
+.settings-content .hint b{color:var(--text);font-weight:500}
+
+.contacts-list{max-height:50vh;overflow-y:auto;margin-bottom:12px;display:flex;flex-direction:column;gap:4px;min-width:360px}
+.contact-item{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px}
+.contact-item:hover{background:var(--hover)}
+.contact-item .contact-name{flex:1;font-size:14px}
+.contact-item button{background:var(--field);color:var(--text);border:1px solid var(--line);padding:5px 12px;border-radius:6px;cursor:pointer;font-size:13px}
+.contact-item button:hover{background:var(--accent);color:#fff;border-color:var(--accent)}
+
+body.wall-1{--wall:linear-gradient(135deg,#667eea 0%,#764ba2 100%)}
+body.wall-2{--wall:linear-gradient(135deg,#0f2027,#203a43,#2c5364)}
+body.wall-3{--wall:linear-gradient(135deg,#ffecd2 0%,#fcb69f 100%)}
+body.wall-4{--wall:linear-gradient(135deg,#1a2a6c,#b21f1f,#fdbb2d)}
+body.compact .message{padding:4px 8px 5px}
+body.compact .row.gap{margin-top:4px}
+body.compact .chat-item{padding:5px 8px}
+body.compact .avatar{width:46px;height:46px;font-size:17px}
+body.compact .avatar.sm{width:38px;height:38px;font-size:15px}
+
+@media (max-width:700px){.sidebar{width:100%;border:none}.main{display:none}body.chat-open .sidebar{display:none}
+body.chat-open .main{display:flex}.back{display:flex}.message{max-width:88%}
+.settings-box,.modal-box{min-width:auto;width:calc(100vw - 24px)}}
+@media (prefers-reduced-motion:reduce){.message.flash{animation:none;outline:2px solid var(--accent)}}
+</style></head>
+<body class="no-chat">
+<div class="app">
+<aside class="sidebar">
+ <div class="side-head">
+  <button class="ibtn" id="burger" title="Меню">%%MENU%%</button>
+  <div class="menu" id="menu">
+   <div class="me" id="me"></div>
+   <div data-act="newchat"><span class="mi">✎</span>Новый чат</div>
+   <div data-act="newgroup"><span class="mi">👥</span>Создать группу</div>
+   <div data-act="contacts"><span class="mi">👤</span>Контакты</div>
+   <div data-act="saved"><span class="mi">🔖</span>Избранное</div>
+   <div data-act="toggle_net"><span class="mi">⇄</span><span id="net-label">Сеть</span></div>
+   <div data-act="theme"><span class="mi">🌙</span><span id="theme-label">Ночной режим</span></div>
+   <div data-act="settings"><span class="mi">⚙</span>Настройки</div>
+   <div data-act="about"><span class="mi">?</span>Возможности</div>
+  </div>
+  <div class="search-wrap" id="swrap">%%SEARCH%%<input id="search" placeholder="Поиск"><button class="clear" id="sclear" title="Очистить">✕</button></div>
+ </div>
+ <div class="chat-list" id="chat-list"></div>
+</aside>
+<main class="main">
+ <div id="chat-area">
+  <div class="top">
+   <button class="ibtn back" data-act="back" title="Назад">%%BACK%%</button>
+   <div id="hdr" data-act="info"></div>
+   <button class="ibtn" id="sbtn" title="Поиск (Ctrl+F)">%%SEARCH%%</button>
+   <button class="ibtn" data-act="chat_menu" title="Ещё">%%DOTS%%</button>
+  </div>
+  <div class="bar" id="sbar"><input id="sinp" placeholder="Поиск по сообщениям"><span id="scount"></span>
+   <button class="ibtn" id="sup" title="Раньше">%%UP%%</button><button class="ibtn" id="sdown" title="Позже">%%DOWN%%</button>
+   <button class="ibtn" id="sclose" title="Закрыть">✕</button></div>
+  <div class="bar" id="pbar"><div class="bar-line"></div><div class="bar-body" id="pbody"><div class="bar-title">Закреплённое сообщение</div><div class="bar-text" id="ptext"></div></div>
+   <button class="ibtn" data-act="unpin" title="Открепить">✕</button></div>
+  <div class="messages" id="msgs"></div>
+  <button class="scroll-btn" id="sdbtn" title="Вниз">%%DOWN%%</button>
+  <div class="compose">
+   <div class="bar" id="rbar"><span class="ibtn send" id="ricon"></span><div class="bar-line"></div>
+    <div class="bar-body" id="rbody"><div class="bar-title" id="rtitle"></div><div class="bar-text" id="rtext"></div></div>
+    <button class="ibtn" data-act="cancel" title="Отмена (Esc)">✕</button></div>
+   <div class="input-row">
+    <button class="ibtn" data-act="attach" title="Прикрепить файл">%%CLIP%%</button>
+    <textarea id="inp" rows="1" placeholder="Написать сообщение..."></textarea>
+    <button class="ibtn" id="ebtn" title="Эмодзи">%%SMILE%%</button>
+    <button class="ibtn send" id="send" title="Отправить (Enter)">%%SEND%%</button>
+    <div class="emoji-picker" id="emoji">%%EMOJIS%%</div>
+   </div>
+  </div>
+ </div>
+ <div id="nochat"><span>Выберите, кому хотели бы написать</span></div>
+</main>
+</div>
+
+<div class="modal-overlay" id="modal">
+  <div class="modal-box">
+    <div class="modal-title" id="modal-title"></div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-input-row" id="modal-input-row" style="display:none">
+      <textarea id="modal-input" rows="1"></textarea>
+    </div>
+    <div class="modal-actions" id="modal-actions"></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="settings-modal">
+  <div class="modal-box settings-box">
+    <div class="modal-title">Настройки</div>
+    <div class="settings-tabs">
+      <button class="stab-btn active" data-stab="profile">👤 Профиль</button>
+      <button class="stab-btn" data-stab="network">🌐 Сеть</button>
+      <button class="stab-btn" data-stab="appearance">🎨 Вид</button>
+      <button class="stab-btn" data-stab="notifications">🔔 Уведомления</button>
+      <button class="stab-btn" data-stab="behavior">⚙ Поведение</button>
+      <button class="stab-btn" data-stab="advanced">🔧 Дополнительно</button>
+    </div>
+    <div class="settings-content" id="settings-content">
+      <div class="stab" data-stab="profile">
+        <label>Ваше имя (логин)
+          <input type="text" data-key="user_name">
+        </label>
+        <label>О себе
+          <textarea data-key="user_bio" rows="2"></textarea>
+        </label>
+      </div>
+      <div class="stab" data-stab="network" style="display:none">
+        <label>Адрес сервера (host:port или URL)
+          <input type="text" data-key="server_addr">
+        </label>
+        <label class="chk"><input type="checkbox" data-key="net_mode">Сетевой режим (обмен через сервер)</label>
+        <label>Интервал опроса сервера (мс)
+          <input type="number" data-key="poll_interval" min="500" max="60000" step="500">
+        </label>
+        <p class="hint">Без сетевого режима отправка в чаты и группы невозможна. «Избранное» работает всегда.</p>
+      </div>
+      <div class="stab" data-stab="appearance" style="display:none">
+        <label>Тема оформления
+          <select data-key="user_theme">
+            <option value="dark">🌙 Тёмная</option>
+            <option value="light">☀️ Светлая</option>
+          </select>
+        </label>
+        <label>Цвет акцента
+          <select data-key="accent_color">
+            <option value="#5288c1">Синий (Telegram)</option>
+            <option value="#4fae4e">Зелёный</option>
+            <option value="#d6714b">Оранжевый</option>
+            <option value="#c14b9a">Розовый</option>
+            <option value="#8a5fd6">Фиолетовый</option>
+            <option value="#4bb5c1">Бирюзовый</option>
+          </select>
+        </label>
+        <label>Размер шрифта
+          <select data-key="font_size">
+            <option value="sm">Мелкий</option>
+            <option value="md">Средний</option>
+            <option value="lg">Крупный</option>
+          </select>
+        </label>
+        <label>Обои чата
+          <select data-key="wallpaper">
+            <option value="0">По умолчанию</option>
+            <option value="1">Градиент синий</option>
+            <option value="2">Тёмная ночь</option>
+            <option value="3">Тёплый закат</option>
+            <option value="4">Закатный огонь</option>
+          </select>
+        </label>
+        <label>Скругление пузырей
+          <select data-key="bubble_radius">
+            <option value="sm">Малое</option>
+            <option value="md">Среднее</option>
+            <option value="lg">Большое</option>
+          </select>
+        </label>
+        <label class="chk"><input type="checkbox" data-key="compact_mode">Компактный режим (меньше отступов)</label>
+      </div>
+      <div class="stab" data-stab="notifications" style="display:none">
+        <label class="chk"><input type="checkbox" data-key="notify_on">Показывать уведомления</label>
+        <label class="chk"><input type="checkbox" data-key="tray_notify">Уведомления в системном трее</label>
+        <label class="chk"><input type="checkbox" data-key="notify_preview">Показывать текст сообщения в уведомлении</label>
+        <label class="chk"><input type="checkbox" data-key="notify_sound">Звук уведомления</label>
+      </div>
+      <div class="stab" data-stab="behavior" style="display:none">
+        <label class="chk"><input type="checkbox" data-key="send_on_enter">Отправка по Enter (Ctrl+Enter — перенос строки)</label>
+        <label class="chk"><input type="checkbox" data-key="save_drafts">Сохранять черновики между чатами</label>
+      </div>
+      <div class="stab" data-stab="advanced" style="display:none">
+        <p class="hint">Папка с данными:<br><b id="data-dir-path"></b></p>
+        <button class="btn-secondary" onclick="enqueue('export_data',{})">📤 Экспортировать данные (JSON)</button>
+        <button class="btn-secondary" onclick="enqueue('open_data_dir',{})">📂 Открыть папку с данными</button>
+        <button class="btn-danger" onclick="enqueue('clear_all_data',{})">🗑 Удалить все данные</button>
+      </div>
+    </div>
+    <div class="modal-actions" style="padding-right:24px">
+      <button class="btn-secondary" onclick="document.getElementById('settings-modal').classList.remove('show')">Отмена</button>
+      <button class="btn-primary" onclick="saveSettings()">Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="contacts-modal">
+  <div class="modal-box">
+    <div class="modal-title">Контакты</div>
+    <div class="contacts-list" id="contacts-list"></div>
+    <div class="modal-actions">
+      <button class="btn-secondary" id="contact-add-btn">➕ Добавить контакт</button>
+      <button class="btn-secondary" onclick="document.getElementById('contacts-modal').classList.remove('show')">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<div class="ctx-menu" id="ctx"></div>
+
+<script>%%QWEBCHANNEL%%</script>
+<script>
+var CUR='',BR=null,PENDING=[],DT=null,STICK=true,SR=[],SI=-1,SETTINGS={};
+function $(id){return document.getElementById(id);}
+function esc(s){var d=document.createElement('div');d.textContent=String(s==null?'':s);return d.innerHTML;}
+new QWebChannel(qt.webChannelTransport,function(ch){BR=ch.objects.bridge;
+ PENDING.forEach(function(p){BR.act(p[0],p[1]);});PENDING=[];BR.act('ready','{}');});
+function enqueue(cmd,data){var p=JSON.stringify(data||{});if(BR)BR.act(cmd,p);else PENDING.push([cmd,p]);}
+function flushDraft(){if(DT){clearTimeout(DT);DT=null;enqueue('draft',{cid:CUR,text:$('inp').value});}}
+function act(cmd,data){if(cmd!=='draft')flushDraft();enqueue(cmd,data);}
+function autoGrow(){var I=$('inp');I.style.height='auto';I.style.height=Math.min(I.scrollHeight,200)+'px';}
+function onInput(){autoGrow();if(DT)clearTimeout(DT);DT=setTimeout(function(){DT=null;enqueue('draft',{cid:CUR,text:$('inp').value});},500);}
+function sendMsg(){var I=$('inp'),t=I.value;if(!t.trim())return;if(DT){clearTimeout(DT);DT=null;}
+ I.value='';autoGrow();enqueue('send',{text:t});}
+function insertEmoji(e){var I=$('inp');
+ var s=typeof I.selectionStart==='number'?I.selectionStart:I.value.length;
+ var t=typeof I.selectionEnd==='number'?I.selectionEnd:s;
+ I.value=I.value.slice(0,s)+e+I.value.slice(t);I.selectionStart=I.selectionEnd=s+e.length;I.focus();onInput();}
+function filterChats(){var q=$('search').value.trim().toLowerCase();$('swrap').classList.toggle('has',!!q);
+ document.querySelectorAll('.chat-item').forEach(function(it){
+  it.style.display=(!q||(it.dataset.search||'').toLowerCase().indexOf(q)>=0)?'':'none';});}
+function atBottom(M){return M.scrollHeight-M.scrollTop-M.clientHeight<80;}
+function updBtn(){var M=$('msgs');$('sdbtn').classList.toggle('show',!atBottom(M));}
+function toBottom(){var M=$('msgs');M.scrollTop=M.scrollHeight;STICK=true;updBtn();}
+function imgLoaded(){if(STICK)toBottom();}
+function jump(mid){var el=document.querySelector('.message[data-mid="'+mid+'"]');if(!el)return;
+ STICK=false;el.scrollIntoView({block:'center'});el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash');}
+function setBar(id,on){$(id).classList.toggle('show',!!on);}
+function openSearch(){if(!CUR)return;setBar('sbar',1);var S=$('sinp');S.focus();S.select();}
+function closeSearch(){setBar('sbar',0);$('sinp').value='';SR=[];SI=-1;$('scount').textContent='';}
+function runSearch(noJump){var q=$('sinp').value.trim().toLowerCase();SR=[];
+ if(q)document.querySelectorAll('#msgs .message').forEach(function(m){
+  var t=m.querySelector('.text'),f=m.querySelector('.file-name');
+  var s=((t?t.textContent:'')+' '+(f?f.textContent:'')).toLowerCase();
+  if(s.indexOf(q)>=0)SR.push(m.dataset.mid);});
+ SR.reverse();SI=SR.length?0:-1;showSR(noJump);}
+function showSR(noJump){$('scount').textContent=SR.length?(SI+1)+' из '+SR.length:($('sinp').value.trim()?'нет':'');
+ if(SI>=0&&!noJump)jump(SR[SI]);}
+function stepSearch(d){if(!SR.length)return;SI=Math.max(0,Math.min(SR.length-1,SI+d));showSR();}
+
+function closeModal(){$('modal').classList.remove('show');}
+function _showModal(title,body,hasInput,defaultValue,btns,cbname){
+ $('modal-title').textContent=title||'';
+ $('modal-body').textContent=body||'';
+ $('modal-body').style.display=body?'':'none';
+ var ir=$('modal-input-row');ir.style.display=hasInput?'':'none';
+ if(hasInput){var inp=$('modal-input');inp.value=defaultValue||'';inp.rows=1;inp.style.height='auto';}
+ $('modal-actions').innerHTML=btns;
+ $('modal').dataset.cb=cbname||'';
+ $('modal').classList.add('show');
+ if(hasInput)setTimeout(function(){var i=$('modal-input');i.focus();i.select();},40);
+}
+function showPrompt(title,label,def,cb){_showModal(title,label,true,def,
+ '<button class="btn-secondary" data-mact="cancel">Отмена</button><button class="btn-primary" data-mact="ok">OK</button>',cb);}
+function showConfirm(title,text,cb,danger){_showModal(title,text,false,'',
+ '<button class="btn-secondary" data-mact="cancel">Отмена</button><button class="'+(danger?'btn-danger':'btn-primary')+'" data-mact="ok">OK</button>',cb);}
+function showInfo(title,text,cb){_showModal(title,text,false,'',
+ '<button class="btn-primary" data-mact="ok">OK</button>',cb||'');}
+
+var _ctxOutside=null;
+function closeCtx(){$('ctx').classList.remove('show');
+ if(_ctxOutside){document.removeEventListener('mousedown',_ctxOutside);_ctxOutside=null;}}
+function showContextMenu(items,x,y){
+ var M=$('ctx');M.innerHTML='';
+ items.forEach(function(it){
+  if(it.type==='sep'){var d=document.createElement('div');d.className='ctx-sep';M.appendChild(d);}
+  else if(it.type==='reactions'){
+   var row=document.createElement('div');row.className='ctx-reactions';
+   (it.reactions||[]).forEach(function(r){
+    var b=document.createElement('button');b.textContent=r;
+    b.addEventListener('click',function(){closeCtx();enqueue('ctx_choice',{id:'react',r:r});});
+    row.appendChild(b);
+   });
+   M.appendChild(row);
+  } else {
+   var d=document.createElement('div');d.className='ctx-item';
+   d.textContent=it.label||'';
+   d.addEventListener('click',function(){closeCtx();enqueue('ctx_choice',{id:it.id});});
+   M.appendChild(d);
+  }
+ });
+ M.classList.add('show');
+ M.style.left='0px';M.style.top='0px';
+ var r=M.getBoundingClientRect();
+ var px=Math.max(4,Math.min(x,window.innerWidth-r.width-6));
+ var py=Math.max(4,Math.min(y,window.innerHeight-r.height-6));
+ M.style.left=px+'px';M.style.top=py+'px';
+ if(_ctxOutside)document.removeEventListener('mousedown',_ctxOutside);
+ _ctxOutside=function(e){if(!e.target.closest('#ctx')){closeCtx();}};
+ setTimeout(function(){document.addEventListener('mousedown',_ctxOutside);},10);
+}
+
+function switchStab(name){
+ document.querySelectorAll('#settings-modal .stab-btn').forEach(function(b){
+  b.classList.toggle('active',b.dataset.stab===name);});
+ document.querySelectorAll('#settings-modal .stab').forEach(function(s){
+  s.style.display=s.dataset.stab===name?'':'none';});
+}
+function showSettings(data){
+ document.querySelectorAll('#settings-modal [data-key]').forEach(function(el){
+  var v=data[el.dataset.key];
+  if(el.type==='checkbox')el.checked=!!v;
+  else el.value=v==null?'':v;
+ });
+ $('data-dir-path').textContent=data.data_dir||'';
+ switchStab('profile');
+ $('settings-modal').classList.add('show');
+}
+function saveSettings(){
+ var d={};
+ document.querySelectorAll('#settings-modal [data-key]').forEach(function(el){
+  var k=el.dataset.key;
+  if(el.type==='checkbox')d[k]=el.checked;
+  else if(el.type==='number')d[k]=parseInt(el.value,10)||0;
+  else d[k]=el.value;
+ });
+ $('settings-modal').classList.remove('show');
+ enqueue('save_settings',d);
+}
+
+function showContacts(list,newLabel){
+ var L=$('contacts-list');L.innerHTML='';
+ if(!list||!list.length){L.innerHTML='<div class="hint" style="padding:20px;text-align:center">Контактов пока нет</div>';}
+ else list.forEach(function(c){
+  var it=document.createElement('div');it.className='contact-item';
+  var n=document.createElement('span');n.className='contact-name';n.textContent=c.name;it.appendChild(n);
+  var b1=document.createElement('button');b1.textContent='Написать';
+  b1.onclick=function(){$('contacts-modal').classList.remove('show');enqueue('open',{cid:c.cid});};
+  var b2=document.createElement('button');b2.textContent='Удалить';
+  b2.onclick=function(){enqueue('contact_delete',{cid:c.cid});};
+  it.appendChild(b1);it.appendChild(b2);L.appendChild(it);
+ });
+ $('contact-add-btn').onclick=function(){$('contacts-modal').classList.remove('show');enqueue('contact_new',{});};
+ $('contacts-modal').classList.add('show');
+}
+
+function applyState(s){
+ if(s.cur!==CUR)closeSearch();
+ CUR=s.cur;
+ var cls=(s.cur?'chat-open':'no-chat');
+ if(s.theme==='light')cls+=' light';
+ if(s.compact)cls+=' compact';
+ if(s.wall&&s.wall!=='0')cls+=' wall-'+s.wall;
+ document.body.className=cls;
+ if(s.accent){
+  document.documentElement.style.setProperty('--accent',s.accent);
+  document.documentElement.style.setProperty('--link',s.accent);
+ }
+ if(s.font_size){
+  var fs={sm:'13px',md:'14px',lg:'16px'}[s.font_size]||'14px';
+  document.documentElement.style.setProperty('--msize',fs);
+ }
+ if(s.radius){
+  var rd={sm:'10px',md:'15px',lg:'20px'}[s.radius]||'15px';
+  document.documentElement.style.setProperty('--radius',rd);
+ }
+ if(s.settings)SETTINGS=s.settings;
+ $('me').innerHTML=s.me;$('net-label').textContent=s.netLabel;$('theme-label').textContent=s.themeLabel;
+ $('chat-list').innerHTML=s.sidebar;filterChats();
+ if(!s.cur)return;
+ $('hdr').innerHTML=s.header;
+ var M=$('msgs'),was=atBottom(M),old=M.scrollTop;
+ M.innerHTML=s.msgs;
+ if(s.scroll==='bottom'||(s.scroll==='keep'&&was))toBottom();
+ else if(s.scroll==='unread'){var u=$('unread-sep');if(u){u.scrollIntoView({block:'start'});STICK=false;}else toBottom();}
+ else M.scrollTop=old;
+ var p=s.pinned;setBar('pbar',p);if(p){$('ptext').textContent=p.text;$('pbody').dataset.jump=p.mid;}
+ var b=s.bar;setBar('rbar',b);
+ if(b){$('rtitle').textContent=b.title;$('rtext').textContent=b.text;$('ricon').innerHTML=b.icon;$('rbody').dataset.jump=b.mid;}
+ if(s.input!==null&&s.input!==undefined){$('inp').value=s.input;autoGrow();}
+ if(s.focus)$('inp').focus();
+ if($('sbar').classList.contains('show')&&$('sinp').value.trim())runSearch(true);
+ updBtn();
+}
+
+$('inp').addEventListener('input',onInput);
+$('inp').addEventListener('keydown',function(e){
+ if(e.key==='Enter'&&!e.isComposing){
+  var sendByEnter = SETTINGS.send_on_enter!==false;
+  if(sendByEnter&&!e.shiftKey&&!e.ctrlKey){e.preventDefault();sendMsg();return;}
+  if(!sendByEnter&&(e.ctrlKey||e.metaKey)){e.preventDefault();sendMsg();return;}
+ }
+ else if(e.key==='ArrowUp'&&!$('inp').value){e.preventDefault();act('edit_last');}
+});
+$('search').addEventListener('input',filterChats);
+$('sinp').addEventListener('input',function(){runSearch();});
+$('sinp').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();stepSearch(e.shiftKey?-1:1);}});
+$('msgs').addEventListener('scroll',function(){STICK=atBottom($('msgs'));updBtn();});
+$('modal-input').addEventListener('input',function(){this.style.height='auto';this.style.height=Math.min(this.scrollHeight,200)+'px';});
+$('modal-input').addEventListener('keydown',function(e){
+ if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){
+  e.preventDefault();
+  var cb=$('modal').dataset.cb,v=$('modal-input').value;
+  closeModal();if(cb)enqueue(cb,{value:v});
+ }
+});
+$('modal').addEventListener('click',function(e){
+ if(e.target===this){var cb=this.dataset.cb;closeModal();if(cb)enqueue(cb,{cancelled:true});}
+});
+$('settings-modal').addEventListener('click',function(e){
+ if(e.target===this)this.classList.remove('show');
+});
+$('contacts-modal').addEventListener('click',function(e){
+ if(e.target===this)this.classList.remove('show');
+});
+
+document.addEventListener('keydown',function(e){
+ if(e.key==='Escape'){
+  if($('modal').classList.contains('show')){var cb=$('modal').dataset.cb;closeModal();if(cb)enqueue(cb,{cancelled:true});}
+  else if($('settings-modal').classList.contains('show'))$('settings-modal').classList.remove('show');
+  else if($('contacts-modal').classList.contains('show'))$('contacts-modal').classList.remove('show');
+  else if($('ctx').classList.contains('show'))closeCtx();
+  else if($('emoji').classList.contains('open'))$('emoji').classList.remove('open');
+  else if($('menu').classList.contains('open'))$('menu').classList.remove('open');
+  else if($('sbar').classList.contains('show')){closeSearch();$('inp').focus();}
+  else if($('rbar').classList.contains('show'))act('cancel');
+  else if(document.activeElement===$('search')&&$('search').value){$('search').value='';filterChats();}
+  else if(CUR)act('back');
+  e.preventDefault();return;
+ }
+ if((e.ctrlKey||e.metaKey)&&e.code==='KeyF'){e.preventDefault();openSearch();}
+});
+
+document.addEventListener('click',function(e){
+ var t=e.target,x;
+ if(x=t.closest('.stab-btn')){switchStab(x.dataset.stab);return;}
+ if(x=t.closest('[data-mact]')){
+  var cb=$('modal').dataset.cb;
+  if(x.dataset.mact==='cancel'){closeModal();if(cb)enqueue(cb,{cancelled:true});}
+  else if(x.dataset.mact==='ok'){
+   var hasInput=$('modal-input-row').style.display!=='none';
+   var v=hasInput?$('modal-input').value:true;
+   closeModal();if(cb)enqueue(cb,{value:v});
+  }
+  return;
+ }
+ if(!t.closest('#emoji')&&!t.closest('#ebtn'))$('emoji').classList.remove('open');
+ if(!t.closest('#menu')&&!t.closest('#burger'))$('menu').classList.remove('open');
+ if(x=t.closest('.spoiler')){if(!x.classList.contains('shown')){x.classList.add('shown');e.preventDefault();}return;}
+ if(t.closest('a[href]'))return;
+ if(x=t.closest('#emoji button')){insertEmoji(x.dataset.e);return;}
+ if(t.closest('#burger')){$('menu').classList.toggle('open');return;}
+ if(t.closest('#ebtn')){$('emoji').classList.toggle('open');return;}
+ if(t.closest('#send')){sendMsg();$('inp').focus();return;}
+ if(t.closest('#sclear')){$('search').value='';filterChats();$('search').focus();return;}
+ if(t.closest('#sbtn')){openSearch();return;}
+ if(t.closest('#sclose')){closeSearch();return;}
+ if(t.closest('#sup')){stepSearch(1);return;}
+ if(t.closest('#sdown')){stepSearch(-1);return;}
+ if(t.closest('#sdbtn')){toBottom();return;}
+ if(x=t.closest('[data-jump]')){jump(x.dataset.jump);return;}
+ if(x=t.closest('[data-open]')){act('open_file',{mid:+x.dataset.open});return;}
+ if(x=t.closest('.react')){act('react',{mid:+x.dataset.mid,r:x.dataset.r});return;}
+ if(x=t.closest('.chat-item')){act('open',{cid:x.dataset.cid});return;}
+ if(x=t.closest('[data-act]')){$('menu').classList.remove('open');act(x.dataset.act,{x:e.clientX,y:e.clientY});return;}
+});
+document.addEventListener('dblclick',function(e){
+ var m=e.target.closest('.message');
+ if(m&&!e.target.closest('a,.spoiler,[data-open]')){window.getSelection().removeAllRanges();act('reply',{mid:+m.dataset.mid});}
+});
+document.addEventListener('contextmenu',function(e){
+ var t=e.target,x;
+ if(t.closest('textarea,input'))return;
+ e.preventDefault();
+ if(x=t.closest('.chat-item')){act('ctx_chat',{cid:x.dataset.cid,x:e.clientX,y:e.clientY});return;}
+ if(x=t.closest('.message'))act('ctx_msg',{mid:+x.dataset.mid,sel:String(window.getSelection()||''),x:e.clientX,y:e.clientY});
+});
+</script>
+</body></html>
+"""
+
+
+def esc(s):
+    return html.escape(str(s or ""), quote=True)
+
+
+def oneline(s, n=120):
+    s = re.sub(r"\s+", " ", str(s or "")).strip()
+    return s[:n]
+
+
+def plural(n, one, few, many):
+    n = abs(n) % 100
+    if 10 < n < 20:
+        return many
+    n %= 10
+    if n == 1:
+        return one
+    if 2 <= n <= 4:
+        return few
+    return many
+
+
+def fmt_size(n):
+    for unit in ("Б", "КБ", "МБ", "ГБ"):
+        if n < 1024 or unit == "ГБ":
+            return f"{n:.0f} {unit}" if unit == "Б" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def is_emoji_only(t):
+    t = (t or "").strip()
+    if not t or len(t) > 12:
+        return False
+    for ch in t:
+        o = ord(ch)
+        if ch in "\u200d\ufe0f\u20e3 ":
+            continue
+        if (0x1F000 <= o <= 0x1FAFF or 0x2600 <= o <= 0x27BF or 0x2B00 <= o <= 0x2BFF
+                or 0x2190 <= o <= 0x21FF or o in (0x2764, 0x203C, 0x2049)):
+            continue
+        return False
+    return True
+
+
+def render_markdown(text):
+    s = html.escape((text or "").replace("\x00", ""), quote=True)
+    ph = []
+
+    def stash(h):
+        ph.append(h)
+        return f"\x00{len(ph) - 1}\x00"
+
+    s = re.sub(r"```(?:[\w+-]*\n)?(.+?)```",
+               lambda m: stash(f"<pre>{m.group(1).strip(chr(10))}</pre>"), s, flags=re.S)
+    s = re.sub(r"`([^`\n]+)`", lambda m: stash(f"<code>{m.group(1)}</code>"), s)
+
+    def link(m):
+        url, tail = m.group(0), ""
+        changed = True
+        while changed:
+            changed = False
+            for t in ("&quot;", "&#x27;", "&gt;", ".", ",", "!", "?", ")", ";", ":"):
+                if url.endswith(t) and len(url) > len(t) + 10:
+                    url, tail, changed = url[:-len(t)], t + tail, True
+                    break
+        return stash(f'<a href="{url}">{url}</a>') + tail
+
+    s = re.sub(r"https?://[^\s<>]+", link, s)
+    s = re.sub(r"\|\|(.+?)\|\|", r'<span class="spoiler">\1</span>', s, flags=re.S)
+    s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s, flags=re.S)
+    s = re.sub(r"__(.+?)__", r"<i>\1</i>", s, flags=re.S)
+    s = re.sub(r"(?<![\w_])_(?!_)([^_\n]+?)_(?![\w_])", r"<i>\1</i>", s)
+    s = re.sub(r"~~(.+?)~~", r"<s>\1</s>", s, flags=re.S)
+    return re.sub(r"\x00(\d+)\x00", lambda m: ph[int(m.group(1))], s)
+
+
+def make_app_icon():
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor("#2a9ef1"))
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(2, 2, 60, 60)
+    p.setPen(QColor("#ffffff"))
+    f = QFont()
+    f.setPixelSize(34)
+    f.setBold(True)
+    p.setFont(f)
+    p.drawText(pm.rect(), Qt.AlignCenter, "✈")
+    p.end()
+    return QIcon(pm)
+
+
+def load_qwebchannel_js():
+    f = QFile(":/qtwebchannel/qwebchannel.js")
+    if f.open(QIODevice.ReadOnly):
+        js = bytes(f.readAll()).decode("utf-8")
+        f.close()
+        return js.replace("</script", "<\\/script")
+    return 'document.write(\'<script src="qrc:///qtwebchannel/qwebchannel.js"><\\/script>\')'
+
+
+class Bridge(QObject):
+    def __init__(self, view):
+        super().__init__(view)
+        self.view = view
+
+    @pyqtSlot(str, str)
+    def act(self, cmd, payload):
+        self.view.dispatch(cmd, payload)
+
+
+class Page(QWebEnginePage):
+    def __init__(self, view):
+        super().__init__(view)
+        self.view = view
+
+    def acceptNavigationRequest(self, url, nav_type, is_main):
+        scheme = url.scheme()
+        if not self.view.loaded:
+            return True
+        if scheme == "file" and is_main:
+            path = url.toLocalFile()
+            QTimer.singleShot(0, lambda: self.view.attach_paths([path]))
+            return False
+        if scheme in ("http", "https", "mailto", "ftp", "tg"):
+            QDesktopServices.openUrl(url)
+        return False
+
+
+class Messenger(QWebEngineView):
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.ready = False
+        self.loaded = False
+        self.setPage(Page(self))
+        self.channel = QWebChannel(self.page())
+        self.bridge = Bridge(self)
+        self.channel.registerObject("bridge", self.bridge)
+        self.page().setWebChannel(self.channel)
+        self.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)
+
+        self.chats = {}
+        self.current = None
+
+        self.user_name = "Я"
+        self.user_bio = ""
+        self.user_theme = "dark"
+        self.server_addr = DEFAULT_SERVER
+        self.net_mode = False
+        self.poll_interval = 2000
+        self.accent_color = "#5288c1"
+        self.font_size = "md"
+        self.wallpaper = "0"
+        self.compact_mode = False
+        self.bubble_radius = "md"
+        self.notify_on = True
+        self.tray_notify = True
+        self.notify_preview = True
+        self.notify_sound = False
+        self.send_on_enter = True
+        self.save_drafts = True
+
+        self.seen = []
+        self._seen_set = set()
+        self.reply_to_id = None
+        self.editing_id = None
+        self._unread_sep_id = None
+        self._poll_reply = None
+        self._net_ok = True
+        self._dirty = False
+        self._notified_cid = None
+
+        self._pending_modal = None
+        self._pending_ctx = None
+
+        os.makedirs(MEDIA_DIR, exist_ok=True)
+        self.load_data()
+        self._ensure_saved_chat()
+
+        self.app_icon = make_app_icon()
+        self.nam = QNetworkAccessManager(self)
+        self.tray = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = QSystemTrayIcon(self.app_icon, self)
+            self.tray.setToolTip("Мессенджер")
+            self.tray.activated.connect(lambda *_: self._show_window())
+            self.tray.messageClicked.connect(self._open_notified)
+            self.tray.show()
+
+        self.poll_timer = QTimer(self)
+        self.poll_timer.timeout.connect(self.poll_network)
+        self.poll_timer.start(self.poll_interval)
+        self.save_timer = QTimer(self)
+        self.save_timer.timeout.connect(lambda: self._dirty and self.save_data())
+        self.save_timer.start(3000)
+
+        self.loadFinished.connect(self._on_loaded)
+        self.setHtml(self.page_html(), QUrl.fromLocalFile(BASE_DIR + os.sep))
+
+    # ============ хранение ============
+
+    def load_data(self):
+        try:
+            with open(DATA_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return
+        if not isinstance(data, dict):
+            return
+        self.chats = data.get("chats", {}) if isinstance(data.get("chats"), dict) else {}
+        self.user_name = data.get("user_name") or "Я"
+        self.user_bio = str(data.get("user_bio") or "")
+        self.user_theme = "light" if data.get("user_theme") == "light" else "dark"
+        self.server_addr = data.get("server_addr") or DEFAULT_SERVER
+        self.net_mode = bool(data.get("net_mode", bool(data.get("net_enabled"))))
+        self.poll_interval = int(data.get("poll_interval") or 2000)
+        self.accent_color = str(data.get("accent_color") or "#5288c1")
+        self.font_size = str(data.get("font_size") or "md")
+        self.wallpaper = str(data.get("wallpaper") or "0")
+        self.compact_mode = bool(data.get("compact_mode"))
+        self.bubble_radius = str(data.get("bubble_radius") or "md")
+        self.notify_on = bool(data.get("notify_on", True))
+        self.tray_notify = bool(data.get("tray_notify", True))
+        self.notify_preview = bool(data.get("notify_preview", True))
+        self.notify_sound = bool(data.get("notify_sound", False))
+        self.send_on_enter = bool(data.get("send_on_enter", True))
+        self.save_drafts = bool(data.get("save_drafts", True))
+        self.seen = [s for s in data.get("seen", []) if isinstance(s, str)][-3000:]
+        self._seen_set = set(self.seen)
+        for cid in list(self.chats):
+            if not isinstance(self.chats[cid], dict):
+                del self.chats[cid]
+                continue
+            self._migrate_chat(cid, self.chats[cid])
+
+    def _migrate_chat(self, cid, c):
+        c["name"] = str(c.get("name") or "Без имени")
+        c.setdefault("kind", "saved" if cid == SAVED_ID else "chat")
+        c.setdefault("av", AV_COLORS[sum(map(ord, cid)) % len(AV_COLORS)])
+        for k, v in (("unread", 0), ("members", []), ("pinned", False), ("muted", False),
+                     ("draft", ""), ("last_read_id", 0), ("last_ts", 0), ("last_seen", 0),
+                     ("pinned_msg", None)):
+            c.setdefault(k, v)
+        c.pop("typing", None)
+        out, max_id, used = [], 0, set()
+        for m in c.get("messages", []):
+            if isinstance(m, list):
+                m = {"kind": m[0] if m else "in", "text": m[1] if len(m) > 1 else "",
+                     "time": m[2] if len(m) > 2 else "", "quote": m[3] if len(m) > 3 else ""}
+            if not isinstance(m, dict) or m.get("deleted"):
+                continue
+            mid = m.get("id")
+            if not isinstance(mid, int) or mid in used:
+                mid = max_id + 1
+            m["id"] = mid
+            used.add(mid)
+            max_id = max(max_id, mid)
+            m["kind"] = "out" if m.get("kind") == "out" else "in"
+            m["text"] = str(m.get("text") or "")
+            m.setdefault("time", "")
+            m.setdefault("date", datetime.date.today().isoformat())
+            for k, v in (("quote", ""), ("quote_author", ""), ("reply_id", None), ("edited", False),
+                         ("forwarded", False), ("forwarded_from", ""), ("sender", ""),
+                         ("reaction", ""), ("file", None)):
+                m.setdefault(k, v)
+            m.setdefault("gid", uuid.uuid4().hex)
+            if m.get("status") not in ("sending", "sent", "read", "error"):
+                m["status"] = "read"
+            elif m["status"] == "sending":
+                m["status"] = "error"
+            out.append(m)
+        c["messages"] = out
+        c["next_id"] = max(int(c.get("next_id") or 1), max_id + 1)
+
+    def _ensure_saved_chat(self):
+        if SAVED_ID not in self.chats:
+            self.chats[SAVED_ID] = {"name": "Избранное", "kind": "saved", "av": "avs", "messages": []}
+            self._migrate_chat(SAVED_ID, self.chats[SAVED_ID])
+
+    def save_data(self):
+        self._dirty = False
+        tmp = DATA_FILE + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({
+                    "chats": self.chats, "user_name": self.user_name, "user_bio": self.user_bio,
+                    "user_theme": self.user_theme, "server_addr": self.server_addr,
+                    "net_mode": self.net_mode, "poll_interval": self.poll_interval,
+                    "accent_color": self.accent_color,
+                    "font_size": self.font_size, "wallpaper": self.wallpaper,
+                    "compact_mode": self.compact_mode, "bubble_radius": self.bubble_radius,
+                    "notify_on": self.notify_on, "tray_notify": self.tray_notify,
+                    "notify_preview": self.notify_preview, "notify_sound": self.notify_sound,
+                    "send_on_enter": self.send_on_enter, "save_drafts": self.save_drafts,
+                    "seen": self.seen[-3000:],
+                }, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, DATA_FILE)
+        except OSError as e:
+            print("[save] failed:", e)
+
+    # ============ сообщения: модель ============
+
+    def _find_msg(self, cid, mid):
+        c = self.chats.get(cid)
+        if not c or mid is None:
+            return None
+        for m in c["messages"]:
+            if m["id"] == mid:
+                return m
+        return None
+
+    def _make_msg(self, cid, kind, text, reply=None, forwarded_from="", sender="", file=None):
+        c = self.chats[cid]
+        now = datetime.datetime.now()
+        nid = c.get("next_id", 1)
+        c["next_id"] = nid + 1
+        m = {
+            "id": nid, "gid": uuid.uuid4().hex, "kind": kind, "text": text,
+            "time": now.strftime("%H:%M"), "date": now.date().isoformat(),
+            "quote": "", "quote_author": "", "reply_id": None, "edited": False,
+            "forwarded": bool(forwarded_from), "forwarded_from": forwarded_from,
+            "sender": sender, "reaction": "", "file": file, "status": "sent",
+        }
+        if reply:
+            m["reply_id"] = reply["id"]
+            m["quote"] = oneline(self._preview_text(reply), 120)
+            m["quote_author"] = self._author(c, reply)
+        return m
+
+    def _author(self, c, m):
+        if m["kind"] == "out":
+            return "Вы"
+        return m.get("sender") or c["name"]
+
+    def _preview_text(self, m):
+        f = m.get("file")
+        text = oneline(m.get("text", ""), 200)
+        if f:
+            label = "🖼 Фото" if str(f.get("mime", "")).startswith("image/") else "📎 " + f.get("name", "Файл")
+            return label + (", " + text if text else "")
+        return text
+
+    # ============ HTML ============
+
+    def page_html(self):
+        page = PAGE
+        for k, v in ICONS.items():
+            page = page.replace(f"%%{k}%%", v)
+        emoji = "".join(f'<button data-e="{esc(e)}">{e}</button>' for e in EMOJIS)
+        return page.replace("%%EMOJIS%%", emoji).replace("%%QWEBCHANNEL%%", load_qwebchannel_js())
+
+    def _avatar(self, c, cls=""):
+        if c.get("kind") == "saved":
+            return f'<div class="avatar avs {cls}">{ICONS["BOOKMARK"]}</div>'
+        letters = "".join(w[0] for w in c["name"].split()[:2]).upper() or "?"
+        return f'<div class="avatar {c.get("av", "av0")} {cls}">{esc(letters)}</div>'
+
+    def _ticks(self, m):
+        st = m.get("status", "sent")
+        return {"sending": TICK_SENDING, "error": TICK_ERR, "read": TICK_TWO}.get(st, TICK_ONE)
+
+    @staticmethod
+    def _fmt_list_time(m):
+        try:
+            d = datetime.date.fromisoformat(m.get("date", ""))
+        except ValueError:
+            return m.get("time", "")
+        today = datetime.date.today()
+        if d == today:
+            return m.get("time", "")
+        if 0 < (today - d).days < 7:
+            return WEEKDAYS[d.weekday()]
+        return d.strftime("%d.%m.%y")
+
+    @staticmethod
+    def _fmt_date(iso):
+        try:
+            d = datetime.date.fromisoformat(iso)
+        except (ValueError, TypeError):
+            return iso or ""
+        t = datetime.date.today()
+        if d == t:
+            return "Сегодня"
+        if d == t - datetime.timedelta(days=1):
+            return "Вчера"
+        s = f"{d.day} {MONTHS[d.month - 1]}"
+        return s if d.year == t.year else f"{s} {d.year}"
+
+    def _status(self, c):
+        kind = c.get("kind")
+        if kind == "saved":
+            return "", False
+        if kind == "group":
+            n = len(c.get("members", [])) + 1
+            return f"{n} {plural(n, 'участник', 'участника', 'участников')}", False
+        ls = c.get("last_seen", 0)
+        if not ls:
+            return "был(а) недавно", False
+        if datetime.datetime.now().timestamp() - ls < 120:
+            return "в сети", True
+        dt = datetime.datetime.fromtimestamp(ls)
+        if dt.date() == datetime.date.today():
+            return f"был(а) в {dt:%H:%M}", False
+        return f"был(а) {dt:%d.%m.%y}", False
+
+    def sidebar_html(self):
+        if not self.chats:
+            return '<div class="empty-list">Чатов пока нет.<br>Откройте меню ☰ → «Новый чат».</div>'
+        order = sorted(self.chats.items(),
+                       key=lambda kv: (not kv[1].get("pinned"), -kv[1].get("last_ts", 0)))
+        items = []
+        for cid, c in order:
+            msgs = c["messages"]
+            last = msgs[-1] if msgs else None
+            active = cid == self.current
+            group = c.get("kind") == "group"
+            if c.get("draft", "").strip() and not active:
+                preview = f'<span class="pv-draft">Черновик:</span> {esc(oneline(c["draft"]))}'
+            elif last:
+                prefix = ""
+                if group and last["kind"] == "out":
+                    prefix = "Вы: "
+                elif group and last.get("sender"):
+                    prefix = last["sender"] + ": "
+                preview = (f'<span class="pv-name">{esc(prefix)}</span>' if prefix else "") + \
+                    esc(self._preview_text(last))
+            else:
+                preview = "Нет сообщений"
+            time_html = ""
+            if last:
+                ticks = self._ticks(last) if last["kind"] == "out" and c.get("kind") != "saved" else ""
+                time_html = ticks + esc(self._fmt_list_time(last))
+            unread = c.get("unread", 0)
+            if unread:
+                right = f'<div class="badge{" muted" if c.get("muted") else ""}">{unread}</div>'
+            elif c.get("pinned"):
+                right = f'<span class="pin-ic">{ICONS["PIN"]}</span>'
+            else:
+                right = ""
+            mute = f'<span class="mute-ic">{ICONS["MUTE"]}</span>' if c.get("muted") else ""
+            search = esc((c["name"] + " " + " ".join(m.get("text", "") for m in msgs[-200:]))[:4000])
+            items.append(
+                f'<div class="chat-item{" active" if active else ""}" data-cid="{esc(cid)}" data-search="{search}">'
+                f'{self._avatar(c)}<div class="chat-info">'
+                f'<div class="chat-row"><div class="chat-name"><span>{esc(c["name"])}</span>{mute}</div>'
+                f'<div class="chat-time">{time_html}</div></div>'
+                f'<div class="chat-row"><div class="chat-preview">{preview}</div>{right}</div>'
+                f'</div></div>')
+        return "".join(items)
+
+    def header_html(self):
+        c = self.chats.get(self.current)
+        if not c:
+            return ""
+        status, online = self._status(c)
+        mute = f'<span class="mute-ic">{ICONS["MUTE"]}</span>' if c.get("muted") else ""
+        return (f'{self._avatar(c, "sm")}<div class="hdr-text">'
+                f'<div class="peer-name">{esc(c["name"])}{mute}</div>'
+                f'<div class="peer-status{" online" if online else ""}">{esc(status)}</div></div>')
+
+    def _file_html(self, f, mid):
+        path = f.get("path", "")
+        if str(f.get("mime", "")).startswith("image/") and os.path.isfile(path):
+            src = QUrl.fromLocalFile(path).toString()
+            return f'<img class="photo" src="{esc(src)}" data-open="{mid}" onload="imgLoaded()" alt="">'
+        missing = "" if os.path.isfile(path) else " · файл не найден"
+        return (f'<div class="file" data-open="{mid}"><div class="file-ic">{ICONS["FILE"]}</div>'
+                f'<div style="min-width:0"><div class="file-name">{esc(f.get("name", "файл"))}</div>'
+                f'<div class="file-size">{fmt_size(f.get("size", 0))}{missing}</div></div></div>')
+
+    def _msg_html(self, c, m, tail, show_sender, gap):
+        kind, mid = m["kind"], m["id"]
+        parts = []
+        if show_sender and kind == "in" and m.get("sender"):
+            sc = sum(map(ord, m["sender"])) % 7
+            parts.append(f'<div class="sender sc{sc}">{esc(m["sender"])}</div>')
+        if m.get("forwarded"):
+            parts.append(f'<div class="fwd">Переслано от <b>{esc(m.get("forwarded_from") or "?")}</b></div>')
+        if m.get("quote") or m.get("reply_id"):
+            jump = f' data-jump="{m["reply_id"]}"' if m.get("reply_id") else ""
+            parts.append(f'<div class="reply-quote"{jump}><b>{esc(m.get("quote_author") or "Ответ")}</b>'
+                         f'<span>{esc(m.get("quote") or "сообщение удалено")}</span></div>')
+        if m.get("file"):
+            parts.append(self._file_html(m["file"], mid))
+        text = m.get("text", "")
+        jumbo = not parts and is_emoji_only(text)
+        if text:
+            parts.append(f'<span class="text">{render_markdown(text)}</span>')
+        if m.get("reaction"):
+            parts.append(f'<div class="reacts"><span class="react mine" data-mid="{mid}" '
+                         f'data-r="{esc(m["reaction"])}">{m["reaction"]} 1</span></div>')
+        ticks = self._ticks(m) if kind == "out" and c.get("kind") != "saved" else ""
+        edited = "изменено " if m.get("edited") else ""
+        sp = "spacer" + (" s-out" if ticks else "") + (" s-ed" if edited else "")
+        parts.append(f'<span class="{sp}"></span><span class="meta">{edited}{esc(m.get("time", ""))}{ticks}</span>')
+        cls = f"message {kind}" + (" tail" if tail else "") + (" jumbo" if jumbo else "")
+        return (f'<div class="row {kind}{" gap" if gap else ""}">'
+                f'<div class="{cls}" data-mid="{mid}">{"".join(parts)}</div></div>')
+
+    def messages_html(self):
+        c = self.chats.get(self.current)
+        if not c:
+            return ""
+        msgs = c["messages"]
+        if not msgs:
+            if c.get("kind") == "saved":
+                return ('<div class="empty-chat"><b>Избранное</b><br>Пересылайте сюда сообщения,<br>'
+                        'храните файлы и заметки.</div>')
+            return '<div class="empty-chat">Здесь пока ничего нет…<br>Отправьте сообщение 👋</div>'
+        group = c.get("kind") == "group"
+        sep = self._unread_sep_id
+        rows, last_date = [], None
+
+        def same_run(a, b):
+            return (a is not None and b is not None and a["kind"] == b["kind"]
+                    and a.get("date") == b.get("date") and a.get("sender", "") == b.get("sender", ""))
+
+        for i, m in enumerate(msgs):
+            if m.get("date") != last_date:
+                last_date = m.get("date")
+                rows.append(f'<div class="date-sep">{esc(self._fmt_date(last_date))}</div>')
+            if sep is not None and m["id"] > sep and m["kind"] == "in":
+                rows.append('<div class="unread-sep" id="unread-sep">Непрочитанные сообщения</div>')
+                sep = None
+            prev = msgs[i - 1] if i else None
+            nxt = msgs[i + 1] if i + 1 < len(msgs) else None
+            first = not same_run(prev, m)
+            rows.append(self._msg_html(c, m, tail=not same_run(m, nxt),
+                                       show_sender=group and first, gap=first and prev is not None))
+        return "".join(rows)
+
+    # ============ мост ============
+
+    def _on_loaded(self, ok):
+        self.loaded = True
+
+    def _update_title(self):
+        n = sum(c.get("unread", 0) for c in self.chats.values() if not c.get("muted"))
+        title = "Мессенджер" + (f" ({n})" if n else "")
+        if self.net_mode and not self._net_ok:
+            title += " — соединение…"
+        self.win.setWindowTitle(title)
+        if self.tray:
+            self.tray.setToolTip(title)
+
+    def refresh(self, set_input=False, scroll="keep", focus=False):
+        self._update_title()
+        if not self.ready:
+            return
+        if self.current not in self.chats:
+            self.current = None
+        c = self.chats.get(self.current)
+        me_sub = esc(self.user_bio) if self.user_bio else (
+            "Сеть: " + esc(self.server_addr) if self.net_mode else "Локальный режим")
+        state = {
+            "cur": self.current or "", "theme": self.user_theme,
+            "me": f'{esc(self.user_name)}<small>{me_sub}</small>',
+            "netLabel": "Сеть: включена" if self.net_mode else "Сеть: выключена",
+            "themeLabel": "Дневной режим" if self.user_theme == "dark" else "Ночной режим",
+            "sidebar": self.sidebar_html(), "input": None, "scroll": scroll, "focus": focus,
+            "compact": self.compact_mode, "wall": self.wallpaper,
+            "accent": self.accent_color, "font_size": self.font_size, "radius": self.bubble_radius,
+            "settings": {"send_on_enter": self.send_on_enter, "save_drafts": self.save_drafts},
+        }
+        if c:
+            pm = self._find_msg(self.current, c.get("pinned_msg"))
+            bar = None
+            em = self._find_msg(self.current, self.editing_id)
+            rm = self._find_msg(self.current, self.reply_to_id)
+            if em:
+                bar = {"title": "Редактирование", "text": self._preview_text(em), "icon": ICONS["EDIT"], "mid": em["id"]}
+            elif rm:
+                bar = {"title": "В ответ " + self._author(c, rm), "text": self._preview_text(rm),
+                       "icon": ICONS["REPLY"], "mid": rm["id"]}
+            state.update({
+                "header": self.header_html(), "msgs": self.messages_html(), "bar": bar,
+                "pinned": {"mid": pm["id"], "text": self._preview_text(pm)} if pm else None,
+            })
+            if set_input:
+                state["input"] = em["text"] if em else c.get("draft", "")
+        self.page().runJavaScript("applyState(%s);" % json.dumps(state))
+
+    def dispatch(self, cmd, payload):
+        try:
+            data = json.loads(payload)
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        fn = getattr(self, "act_" + str(cmd), None)
+        if fn:
+            QTimer.singleShot(0, lambda: fn(data))
+
+    # ============ HTML-диалоги ============
+
+    def ask_text(self, title, label, default, callback):
+        self._pending_modal = callback
+        self.page().runJavaScript(
+            f"showPrompt({json.dumps(title, ensure_ascii=False)},"
+            f"{json.dumps(label, ensure_ascii=False)},"
+            f"{json.dumps(default or '', ensure_ascii=False)},'ask_text_result');")
+
+    def ask_confirm(self, title, text, callback, danger=True):
+        self._pending_modal = callback
+        self.page().runJavaScript(
+            f"showConfirm({json.dumps(title, ensure_ascii=False)},"
+            f"{json.dumps(text, ensure_ascii=False)},'ask_confirm_result',"
+            f"{'true' if danger else 'false'});")
+
+    def show_info(self, title, text, callback=None):
+        self._pending_modal = callback
+        self.page().runJavaScript(
+            f"showInfo({json.dumps(title, ensure_ascii=False)},"
+            f"{json.dumps(text, ensure_ascii=False)},"
+            f"{repr('ask_info_result') if callback else 'null'});")
+
+    def show_context_menu(self, items, x, y, callback):
+        self._pending_ctx = callback
+        self.page().runJavaScript(
+            f"showContextMenu({json.dumps(items, ensure_ascii=False)},{int(x)},{int(y)});")
+
+    def act_ask_text_result(self, d):
+        cb = self._pending_modal
+        self._pending_modal = None
+        if cb:
+            cb(None if d.get("cancelled") else d.get("value"))
+
+    def act_ask_confirm_result(self, d):
+        cb = self._pending_modal
+        self._pending_modal = None
+        if cb:
+            cb(not d.get("cancelled") and bool(d.get("value")))
+
+    def act_ask_info_result(self, d):
+        cb = self._pending_modal
+        self._pending_modal = None
+        if cb:
+            cb()
+
+    def act_ctx_choice(self, d):
+        cb = self._pending_ctx
+        self._pending_ctx = None
+        if cb:
+            cb(d)
+
+    # ============ проверка возможности отправки ============
+
+    def _can_send_to(self, cid):
+        c = self.chats.get(cid)
+        if not c:
+            return False
+        if c.get("kind") == "saved":
+            return True
+        if not self.net_mode:
+            self.show_info(
+                "Сеть выключена",
+                "Отправка сообщений возможна только через сервер.\n\n"
+                "Включите сетевой режим: меню ☰ → Сеть,\n"
+                "или в Настройках → 🌐 Сеть.")
+            return False
+        return True
+
+    # ============ действия из интерфейса ============
+
+    def act_ready(self, d):
+        self.ready = True
+        self.refresh(set_input=True, scroll="bottom")
+
+    def act_send(self, d):
+        self._do_send(str(d.get("text", "")))
+
+    def act_draft(self, d):
+        if not self.save_drafts:
+            return
+        cid = d.get("cid")
+        if cid in self.chats and not (self.editing_id and cid == self.current):
+            self.chats[cid]["draft"] = str(d.get("text", ""))
+            self._dirty = True
+
+    def act_open(self, d):
+        self.open_chat(d.get("cid"))
+
+    def act_saved(self, d):
+        self._ensure_saved_chat()
+        self.open_chat(SAVED_ID)
+
+    def act_back(self, d):
+        self.current = None
+        self.reply_to_id = self.editing_id = None
+        self.refresh()
+
+    def act_cancel(self, d):
+        was_edit = self.editing_id is not None
+        self.reply_to_id = self.editing_id = None
+        self.refresh(set_input=was_edit, focus=True)
+
+    def act_reply(self, d):
+        if self._find_msg(self.current, d.get("mid")):
+            self.reply_to_id, self.editing_id = d["mid"], None
+            self.refresh(set_input=True, focus=True)
+
+    def act_edit_last(self, d):
+        c = self.chats.get(self.current)
+        if not c:
+            return
+        for m in reversed(c["messages"]):
+            if m["kind"] == "out" and m.get("text") and not m.get("forwarded"):
+                self._start_edit(m["id"])
+                return
+
+    def act_react(self, d):
+        m = self._find_msg(self.current, d.get("mid"))
+        if m:
+            r = str(d.get("r", ""))
+            m["reaction"] = "" if m.get("reaction") == r else r
+            self.save_data()
+            self.refresh()
+
+    def act_unpin(self, d):
+        c = self.chats.get(self.current)
+        if c:
+            c["pinned_msg"] = None
+            self.save_data()
+            self.refresh()
+
+    def act_open_file(self, d):
+        m = self._find_msg(self.current, d.get("mid"))
+        f = m and m.get("file")
+        if f and os.path.isfile(f.get("path", "")):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(f["path"]))
+        elif f:
+            self.show_info("Файл", "Файл не найден на диске.")
+
+    def act_attach(self, d):
+        if not self.current:
+            return
+        if not self._can_send_to(self.current):
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, "Отправить файлы")
+        self.attach_paths(paths)
+
+    def act_newchat(self, d):
+        def done(name):
+            if not name:
+                return
+            name = name.strip()
+            if name:
+                self.open_chat(self.find_by_name(name, "chat") or self.create_chat(name))
+        self.ask_text("Новый чат", "Имя контакта (в сетевом режиме — логин):", "", done)
+
+    def act_newgroup(self, d):
+        def on_name(name):
+            if not name or not name.strip():
+                return
+            name = name.strip()
+
+            def on_members(raw):
+                if raw is None:
+                    return
+                members = [x.strip() for x in raw.split(",") if x.strip() and x.strip() != self.user_name]
+                if not members:
+                    self.show_info("Создать группу", "Нужен хотя бы один участник.")
+                    return
+                self.open_chat(self.find_by_name(name, "group") or self.create_chat(name, members=members))
+            self.ask_text("Создать группу", "Участники через запятую:", "", on_members)
+        self.ask_text("Создать группу", "Название группы:", "", on_name)
+
+    def act_contacts(self, d):
+        lst = [{"cid": cid, "name": c["name"]}
+               for cid, c in sorted(self.chats.items(), key=lambda kv: kv[1]["name"].lower())
+               if c.get("kind") == "chat"]
+        self.page().runJavaScript(f"showContacts({json.dumps(lst, ensure_ascii=False)});")
+
+    def act_contact_new(self, d):
+        def done(name):
+            if not name or not name.strip():
+                return
+            name = name.strip()
+            if self.find_by_name(name, "chat"):
+                self.show_info("Контакты", "Такой контакт уже есть.")
+                return
+            self.create_chat(name)
+            self.save_data()
+            self.refresh()
+            self.act_contacts({})
+        self.ask_text("Новый контакт", "Имя (в сетевом режиме — логин):", "", done)
+
+    def act_contact_delete(self, d):
+        cid = d.get("cid")
+        c = self.chats.get(cid)
+        if not c:
+            return
+
+        def done(ok):
+            if ok:
+                del self.chats[cid]
+                if self.current == cid:
+                    self.current = None
+                self.save_data()
+                self.refresh()
+                self.act_contacts({})
+        self.ask_confirm("Удалить контакт", f"Удалить «{c['name']}» вместе с историей?", done)
+
+    def act_toggle_net(self, d):
+        if not self.net_mode and self.user_name in ("", "Я"):
+            def done(name):
+                if not name or not name.strip():
+                    return
+                self.user_name = name.strip()
+                self.net_mode = True
+                self._net_ok = True
+                self.save_data()
+                self.refresh()
+            self.ask_text("Сеть", "Для сети нужно уникальное имя (логин):", "", done)
+            return
+        self.net_mode = not self.net_mode
+        self._net_ok = True
+        self.save_data()
+        self.refresh()
+
+    def act_theme(self, d):
+        self.user_theme = "light" if self.user_theme == "dark" else "dark"
+        self.save_data()
+        self.refresh()
+
+    def act_settings(self, d):
+        data = {
+            "user_name": self.user_name, "user_bio": self.user_bio,
+            "user_theme": self.user_theme, "server_addr": self.server_addr,
+            "net_mode": self.net_mode, "poll_interval": self.poll_interval,
+            "accent_color": self.accent_color, "font_size": self.font_size,
+            "wallpaper": self.wallpaper, "compact_mode": self.compact_mode,
+            "bubble_radius": self.bubble_radius,
+            "notify_on": self.notify_on, "tray_notify": self.tray_notify,
+            "notify_preview": self.notify_preview, "notify_sound": self.notify_sound,
+            "send_on_enter": self.send_on_enter, "save_drafts": self.save_drafts,
+            "data_dir": BASE_DIR,
+        }
+        self.page().runJavaScript(f"showSettings({json.dumps(data, ensure_ascii=False)});")
+
+    def act_save_settings(self, d):
+        self.user_name = str(d.get("user_name") or "Я").strip() or "Я"
+        self.user_bio = str(d.get("user_bio") or "").strip()
+        self.user_theme = "light" if d.get("user_theme") == "light" else "dark"
+        self.server_addr = str(d.get("server_addr") or DEFAULT_SERVER).strip() or DEFAULT_SERVER
+        self.net_mode = bool(d.get("net_mode"))
+        self.poll_interval = max(500, min(60000, int(d.get("poll_interval") or 2000)))
+        self.accent_color = str(d.get("accent_color") or "#5288c1")
+        self.font_size = str(d.get("font_size") or "md")
+        self.wallpaper = str(d.get("wallpaper") or "0")
+        self.compact_mode = bool(d.get("compact_mode"))
+        self.bubble_radius = str(d.get("bubble_radius") or "md")
+        self.notify_on = bool(d.get("notify_on"))
+        self.tray_notify = bool(d.get("tray_notify"))
+        self.notify_preview = bool(d.get("notify_preview"))
+        self.notify_sound = bool(d.get("notify_sound"))
+        self.send_on_enter = bool(d.get("send_on_enter", True))
+        self.save_drafts = bool(d.get("save_drafts", True))
+        self.poll_timer.setInterval(self.poll_interval)
+        self._net_ok = True
+        self.save_data()
+        self.refresh()
+        if self.net_mode and self.user_name == "Я":
+            self.show_info("Настройки", "В сетевом режиме укажите уникальное имя — по нему вам пишут.")
+
+    def act_export_data(self, d):
+        dest, _ = QFileDialog.getSaveFileName(self, "Экспорт данных", "messenger_export.json",
+                                               "JSON (*.json)")
+        if not dest:
+            return
+        try:
+            with open(dest, "w", encoding="utf-8") as f:
+                json.dump({"chats": self.chats}, f, ensure_ascii=False, indent=1)
+            self.show_info("Экспорт", f"Данные сохранены:\n{dest}")
+        except OSError as e:
+            self.show_info("Экспорт", f"Не удалось сохранить: {e}")
+
+    def act_open_data_dir(self, d):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(BASE_DIR))
+
+    def act_clear_all_data(self, d):
+        def done(ok):
+            if not ok:
+                return
+            self.chats = {}
+            self.current = None
+            self._ensure_saved_chat()
+            self.save_data()
+            self.refresh(set_input=True)
+            self.show_info("Данные", "Все чаты удалены.")
+        self.ask_confirm("Удалить всё?", "Будут удалены все чаты и сообщения. Настройки останутся.",
+                         done)
+
+    def act_about(self, d):
+        self.show_info("Возможности", (
+            "• Переписка идёт только через сервер (меню ☰ → Сеть)\n"
+            "• Без сети отправка в чаты и группы заблокирована\n"
+            "• «Избранное» работает всегда — это локальное хранилище\n"
+            "• Автоматических ответов и шаблонов нет\n"
+            "• Статус «прочитано» автоматически не ставится —\n"
+            "  только «отправлено» после ответа сервера\n"
+            "• ПКМ по чату или сообщению — контекстное меню\n"
+            "• Двойной клик по сообщению — ответить\n"
+            "• Enter — отправить (если включено в настройках)\n"
+            "• ↑ в пустом поле — изменить последнее сообщение\n"
+            "• Esc — отменить / закрыть\n"
+            "• Ctrl+F — поиск по чату\n"
+            "• Скрепка или перетаскивание — файл/фото\n"
+            "• **жирный**  __курсив__  ~~зачёркнутый~~  `код`  ||спойлер||"))
+
+    def act_info(self, d):
+        c = self.chats.get(self.current)
+        if not c:
+            return
+        files = sum(1 for m in c["messages"] if m.get("file"))
+        lines = [c["name"], self._status(c)[0] or ""]
+        if c.get("kind") == "group":
+            lines.append("Участники: " + ", ".join([self.user_name + " (вы)"] + c.get("members", [])))
+        lines.append(f"Сообщений: {len(c['messages'])}, файлов: {files}")
+        lines.append("Уведомления: " + ("выключены" if c.get("muted") else "включены"))
+        self.show_info("Информация", "\n".join(x for x in lines if x))
+
+    def act_chat_menu(self, d):
+        if self.current:
+            self.show_chat_menu(self.current, in_chat=True, x=d.get("x", 400), y=d.get("y", 60))
+
+    def act_ctx_chat(self, d):
+        if d.get("cid") in self.chats:
+            self.show_chat_menu(d["cid"], x=d.get("x", 200), y=d.get("y", 200))
+
+    def act_ctx_msg(self, d):
+        self.show_msg_menu(d.get("mid"), str(d.get("sel", "")),
+                           x=d.get("x", 400), y=d.get("y", 300))
+
+    # ============ чаты ============
+
+    def find_by_name(self, name, kind):
+        for cid, c in self.chats.items():
+            if c["name"] == name and c.get("kind") == kind:
+                return cid
+        return None
+
+    def create_chat(self, name, members=None):
+        kind = "group" if members is not None else "chat"
+        existing = self.find_by_name(name, kind)
+        if existing:
+            return existing
+        n = 1
+        while f"{kind}_{n}" in self.chats:
+            n += 1
+        cid = f"{kind}_{n}"
+        self.chats[cid] = {"name": name, "kind": kind, "members": members or [],
+                           "av": AV_COLORS[len(self.chats) % len(AV_COLORS)], "messages": [],
+                           "last_ts": datetime.datetime.now().timestamp()}
+        self._migrate_chat(cid, self.chats[cid])
+        return cid
+
+    def open_chat(self, cid):
+        if cid not in self.chats:
+            return
+        if cid == self.current:
+            self.refresh(scroll="bottom", focus=True)
+            return
+        c = self.chats[cid]
+        latest = c["messages"][-1]["id"] if c["messages"] else 0
+        prev = c.get("last_read_id", 0)
+        self._unread_sep_id = prev if c.get("unread") and prev < latest else None
+        c["last_read_id"] = latest
+        c["unread"] = 0
+        self.current = cid
+        self.reply_to_id = self.editing_id = None
+        self.save_data()
+        self.refresh(set_input=True, scroll="unread" if self._unread_sep_id is not None else "bottom", focus=True)
+
+    def delete_chat(self, cid):
+        c = self.chats.get(cid)
+        if not c:
+            return
+        def done(ok):
+            if ok:
+                del self.chats[cid]
+                if self.current == cid:
+                    self.current = None
+                    self.reply_to_id = self.editing_id = None
+                self.save_data()
+                self.refresh()
+        self.ask_confirm("Удаление", f"Удалить чат «{c['name']}» вместе с историей?", done)
+
+    def _clear_history(self, cid):
+        c = self.chats.get(cid)
+        if not c:
+            return
+        def done(ok):
+            if not ok:
+                return
+            c["messages"] = []
+            c["pinned_msg"] = None
+            c["unread"] = 0
+            if cid == self.current:
+                self.reply_to_id = self.editing_id = None
+            self.save_data()
+            self.refresh(set_input=cid == self.current)
+        self.ask_confirm("Очистить историю", f"Удалить все сообщения в «{c['name']}»?", done)
+
+    def _toggle(self, cid, key):
+        if cid in self.chats:
+            self.chats[cid][key] = not self.chats[cid].get(key)
+            self.save_data()
+            self.refresh()
+
+    def _set_unread(self, cid, unread):
+        c = self.chats.get(cid)
+        if c:
+            c["unread"] = 1 if unread else 0
+            if not unread and c["messages"]:
+                c["last_read_id"] = c["messages"][-1]["id"]
+            self.save_data()
+            self.refresh()
+
+    def _rename_group(self, cid):
+        c = self.chats.get(cid)
+        if not c:
+            return
+        def done(name):
+            if name and name.strip():
+                c["name"] = name.strip()
+                self.save_data()
+                self.refresh()
+        self.ask_text("Переименовать", "Название:", c["name"], done)
+
+    def _edit_members(self, cid):
+        c = self.chats.get(cid)
+        if not c:
+            return
+        def done(raw):
+            if raw is None:
+                return
+            members = [x.strip() for x in raw.split(",") if x.strip() and x.strip() != self.user_name]
+            if not members:
+                self.show_info("Участники", "Нужен хотя бы один участник.")
+                return
+            c["members"] = members
+            self.save_data()
+            self.refresh()
+        self.ask_text("Участники", "Через запятую:", ", ".join(c.get("members", [])), done)
+
+    def show_chat_menu(self, cid, in_chat=False, x=200, y=200):
+        c = self.chats.get(cid)
+        if not c:
+            return
+        items = []
+        if in_chat:
+            items.append({"type": "item", "id": "search", "label": "🔍 Поиск"})
+            items.append({"type": "item", "id": "info", "label": "ℹ Информация"})
+        items.append({"type": "item", "id": "pin",
+                      "label": ("📌 Открепить" if c.get("pinned") else "📌 Закрепить")})
+        if c.get("kind") != "saved":
+            items.append({"type": "item", "id": "mute",
+                          "label": ("🔔 Включить уведомления" if c.get("muted") else "🔕 Выключить уведомления")})
+        if not in_chat:
+            if c.get("unread"):
+                items.append({"type": "item", "id": "read", "label": "✅ Пометить прочитанным"})
+            else:
+                items.append({"type": "item", "id": "unread", "label": "🔵 Пометить непрочитанным"})
+        if c.get("kind") == "group":
+            items.append({"type": "sep"})
+            items.append({"type": "item", "id": "rename", "label": "✏ Переименовать группу"})
+            items.append({"type": "item", "id": "members", "label": "👥 Изменить участников"})
+        items.append({"type": "sep"})
+        items.append({"type": "item", "id": "clear", "label": "🧹 Очистить историю"})
+        items.append({"type": "item", "id": "delete", "label": "🗑 Удалить чат"})
+
+        def handler(d):
+            k = d.get("id")
+            if k == "search":
+                self.page().runJavaScript("openSearch()")
+            elif k == "info":
+                self.act_info({})
+            elif k == "pin":
+                self._toggle(cid, "pinned")
+            elif k == "mute":
+                self._toggle(cid, "muted")
+            elif k == "read":
+                self._set_unread(cid, False)
+            elif k == "unread":
+                self._set_unread(cid, True)
+            elif k == "rename":
+                self._rename_group(cid)
+            elif k == "members":
+                self._edit_members(cid)
+            elif k == "clear":
+                self._clear_history(cid)
+            elif k == "delete":
+                self.delete_chat(cid)
+        self.show_context_menu(items, x, y, handler)
+
+    # ============ сообщения: действия ============
+
+    def show_msg_menu(self, mid, selection="", x=400, y=300):
+        c = self.chats.get(self.current)
+        m = self._find_msg(self.current, mid)
+        if not m:
+            return
+        cid = self.current
+        items = [{"type": "reactions", "reactions": REACTIONS}]
+        items.append({"type": "item", "id": "reply", "label": "↩ Ответить"})
+        if m["kind"] == "out" and m.get("text") and not m.get("forwarded"):
+            items.append({"type": "item", "id": "edit", "label": "✏ Изменить"})
+        items.append({"type": "item", "id": "pin",
+                      "label": "📌 Открепить" if c.get("pinned_msg") == mid else "📌 Закрепить"})
+        items.append({"type": "sep"})
+        if selection.strip():
+            items.append({"type": "item", "id": "copy_sel", "label": "📋 Копировать выделенное"})
+        if m.get("text"):
+            items.append({"type": "item", "id": "copy", "label": "📋 Копировать текст"})
+        if m.get("file"):
+            items.append({"type": "item", "id": "open_file", "label": "📂 Открыть файл"})
+            items.append({"type": "item", "id": "save_file", "label": "💾 Сохранить как…"})
+        items.append({"type": "item", "id": "forward", "label": "➡ Переслать…"})
+        if m.get("status") == "error":
+            items.append({"type": "item", "id": "retry", "label": "🔄 Отправить повторно"})
+        items.append({"type": "sep"})
+        items.append({"type": "item", "id": "delete", "label": "🗑 Удалить"})
+
+        def handler(d):
+            k = d.get("id")
+            if k == "react":
+                self.act_react({"mid": mid, "r": d.get("r")})
+            elif k == "reply":
+                self.act_reply({"mid": mid})
+            elif k == "edit":
+                self._start_edit(mid)
+            elif k == "pin":
+                self._toggle_pin_msg(cid, mid)
+            elif k == "copy_sel":
+                QApplication.clipboard().setText(selection)
+            elif k == "copy":
+                QApplication.clipboard().setText(m.get("text", ""))
+            elif k == "open_file":
+                self.act_open_file({"mid": mid})
+            elif k == "save_file":
+                self._save_file_as(m)
+            elif k == "forward":
+                self._forward_message(mid)
+            elif k == "retry":
+                self._retry(cid, mid)
+            elif k == "delete":
+                self._delete_message(cid, mid)
+        self.show_context_menu(items, x, y, handler)
+
+    def _do_send(self, text):
+        cid = self.current
+        c = self.chats.get(cid)
+        text = text.replace("\x00", "").rstrip()
+        if not c or not text.strip():
+            return
+        if not self._can_send_to(cid):
+            self.page().runJavaScript(
+                "document.getElementById('inp').value=%s;"
+                "document.getElementById('inp').dispatchEvent(new Event('input'));"
+                % json.dumps(text))
+            return
+        if self.editing_id is not None:
+            m = self._find_msg(cid, self.editing_id)
+            self.editing_id = None
+            if m and m["text"] != text:
+                m["text"] = text
+                m["edited"] = True
+            self.save_data()
+            self.refresh(set_input=True, focus=True)
+            return
+        msg = self._make_msg(cid, "out", text, reply=self._find_msg(cid, self.reply_to_id))
+        self._push_out(cid, msg)
+        c["draft"] = ""
+        self.reply_to_id = None
+        self.save_data()
+        self.refresh(set_input=True, scroll="bottom", focus=True)
+
+    def _push_out(self, cid, msg):
+        """Единственный путь отправки. «Избранное» → read локально, остальные — только через сервер.
+        Статус «read» для реальных чатов автоматически никогда не ставится."""
+        c = self.chats[cid]
+        if c.get("kind") == "saved":
+            msg["status"] = "read"
+        else:
+            if not self.net_mode:
+                msg["status"] = "error"
+            else:
+                msg["status"] = "sending"
+        c["messages"].append(msg)
+        c["last_ts"] = datetime.datetime.now().timestamp()
+        c["last_read_id"] = msg["id"]
+        if c.get("kind") != "saved" and self.net_mode:
+            self._net_send(cid, msg)
+
+    def attach_paths(self, paths):
+        cid = self.current
+        if not cid or cid not in self.chats:
+            self.show_info("Файлы", "Сначала откройте чат.")
+            return
+        if not self._can_send_to(cid):
+            return
+        reply = self._find_msg(cid, self.reply_to_id)
+        sent = False
+        for p in paths:
+            if not p or not os.path.isfile(p):
+                continue
+            name = os.path.basename(p)
+            dest = os.path.join(MEDIA_DIR, f"{uuid.uuid4().hex[:8]}_{name}")
+            try:
+                shutil.copy2(p, dest)
+            except OSError as e:
+                self.show_info("Файлы", f"Не удалось скопировать {name}: {e}")
+                continue
+            f = {"name": name, "path": dest, "size": os.path.getsize(dest),
+                 "mime": mimetypes.guess_type(name)[0] or "application/octet-stream"}
+            self._push_out(cid, self._make_msg(cid, "out", "", reply=reply, file=f))
+            reply, sent = None, True
+        if sent:
+            self.reply_to_id = None
+            self.save_data()
+            self.refresh(scroll="bottom")
+
+    def _start_edit(self, mid):
+        m = self._find_msg(self.current, mid)
+        if m and m["kind"] == "out" and m.get("text"):
+            self.editing_id, self.reply_to_id = mid, None
+            self.refresh(set_input=True, focus=True)
+
+    def _toggle_pin_msg(self, cid, mid):
+        c = self.chats.get(cid)
+        if c:
+            c["pinned_msg"] = None if c.get("pinned_msg") == mid else mid
+            self.save_data()
+            self.refresh()
+
+    def _delete_message(self, cid, mid):
+        c = self.chats.get(cid)
+        if not c:
+            return
+        def done(ok):
+            if not ok:
+                return
+            c["messages"] = [m for m in c["messages"] if m["id"] != mid]
+            if c.get("pinned_msg") == mid:
+                c["pinned_msg"] = None
+            if mid in (self.reply_to_id, self.editing_id):
+                was_edit = self.editing_id == mid
+                self.reply_to_id = self.editing_id = None
+                self.save_data()
+                self.refresh(set_input=was_edit)
+                return
+            self.save_data()
+            self.refresh()
+        self.ask_confirm("Удаление", "Удалить сообщение?", done)
+
+    def _save_file_as(self, m):
+        f = m.get("file") or {}
+        if not os.path.isfile(f.get("path", "")):
+            self.show_info("Файл", "Файл не найден на диске.")
+            return
+        dest, _ = QFileDialog.getSaveFileName(self, "Сохранить как", f.get("name", "file"))
+        if dest:
+            try:
+                shutil.copy2(f["path"], dest)
+            except OSError as e:
+                self.show_info("Файл", str(e))
+
+    def _forward_message(self, mid):
+        src = self.chats.get(self.current)
+        m = self._find_msg(self.current, mid)
+        if not m:
+            return
+        targets = sorted(self.chats.items(),
+                         key=lambda kv: (kv[1].get("kind") != "saved", kv[1]["name"].lower()))
+        items = []
+        for cid, c in targets:
+            icon = "🔖 " if c.get("kind") == "saved" else ("👥 " if c.get("kind") == "group" else "👤 ")
+            items.append({"type": "item", "id": cid, "label": icon + c["name"]})
+        author = m.get("forwarded_from") or (self.user_name if m["kind"] == "out"
+                                             else m.get("sender") or src["name"])
+
+        def handler(d):
+            tcid = d.get("id")
+            if not tcid or tcid not in self.chats:
+                return
+            if not self._can_send_to(tcid):
+                return
+            fwd = self._make_msg(tcid, "out", m.get("text", ""), forwarded_from=author,
+                                 file=dict(m["file"]) if m.get("file") else None)
+            self._push_out(tcid, fwd)
+            self.save_data()
+            self.open_chat(tcid)
+            self.refresh(scroll="bottom")
+        self.show_context_menu(items, 300, 200, handler)
+
+    def _retry(self, cid, mid):
+        m = self._find_msg(cid, mid)
+        if not m:
+            return
+        if not self._can_send_to(cid):
+            return
+        m["status"] = "sending"
+        self._net_send(cid, m)
+        self.refresh()
+
+    # ============ входящие (только сеть) ============
+
+    def _receive(self, cid, text, sender="", file=None, quote="", quote_author="", forwarded_from="",
+                 do_refresh=True):
+        c = self.chats[cid]
+        msg = self._make_msg(cid, "in", text, sender=sender, file=file, forwarded_from=forwarded_from)
+        msg["quote"], msg["quote_author"] = quote, quote_author
+        c["messages"].append(msg)
+        now = datetime.datetime.now().timestamp()
+        c["last_ts"] = c["last_seen"] = now
+        if cid == self.current:
+            c["last_read_id"] = msg["id"]
+        else:
+            c["unread"] = c.get("unread", 0) + 1
+        if cid != self.current or not self.win.isActiveWindow():
+            self._notify(cid, (sender + ": " if sender else "") + self._preview_text(msg))
+        self._dirty = True
+        if do_refresh:
+            self.save_data()
+            self.refresh()
+
+    def _notify(self, cid, text):
+        c = self.chats.get(cid)
+        if not c or c.get("muted") or not self.notify_on:
+            return
+        QApplication.alert(self.win)
+        if self.tray and self.tray_notify:
+            self._notified_cid = cid
+            body = text[:200] if self.notify_preview else "Новое сообщение"
+            self.tray.showMessage(c["name"], body, self.app_icon, 4000)
+        if self.notify_sound:
+            QApplication.beep()
+
+    def _show_window(self):
+        self.win.showNormal()
+        self.win.raise_()
+        self.win.activateWindow()
+
+    def _open_notified(self):
+        self._show_window()
+        if self._notified_cid in self.chats:
+            self.open_chat(self._notified_cid)
+
+    # ============ сеть ============
+
+    def _server_url(self, path):
+        a = self.server_addr.strip().rstrip("/") or DEFAULT_SERVER
+        if "://" not in a:
+            a = "http://" + a
+        parts = urllib.parse.urlsplit(a)
+        if parts.port is None:
+            a = f"{parts.scheme}://{parts.hostname or 'localhost'}:8765"
+        return a + path
+
+    def _set_net_ok(self, ok):
+        if ok != self._net_ok:
+            self._net_ok = ok
+            self._update_title()
+
+    def _post(self, obj, done):
+        req = QNetworkRequest(QUrl(self._server_url("/send")))
+        req.setHeader(QNetworkRequest.ContentTypeHeader, "application/json")
+        if hasattr(req, "setTransferTimeout"):
+            req.setTransferTimeout(10000)
+        reply = self.nam.post(req, QByteArray(json.dumps(obj, ensure_ascii=False).encode("utf-8")))
+
+        def finished():
+            ok = reply.error() == QNetworkReply.NoError
+            if not ok:
+                print("[net] send failed:", reply.errorString())
+            reply.deleteLater()
+            done(ok)
+        reply.finished.connect(finished)
+
+    def _net_send(self, cid, msg):
+        c = self.chats.get(cid)
+        if not c or c.get("kind") == "saved":
+            return
+        base = {"from": self.user_name, "text": msg.get("text", ""), "mid": msg["gid"],
+                "quote": msg.get("quote", ""), "quote_author": msg.get("quote_author", ""),
+                "forwarded_from": msg.get("forwarded_from", ""), "ts": msg.get("time", "")}
+        f = msg.get("file")
+        if f and os.path.isfile(f.get("path", "")) and os.path.getsize(f["path"]) <= MAX_NET_FILE:
+            with open(f["path"], "rb") as fh:
+                base["file_data"] = base64.b64encode(fh.read()).decode("ascii")
+            base["file_name"] = f["name"]
+        elif f:
+            base["text"] = (base["text"] + "\n" if base["text"] else "") + f"📎 {f.get('name')} (файл больше 5 МБ)"
+        if c.get("kind") == "group":
+            targets = [x for x in c.get("members", []) if x != self.user_name]
+            base["group"] = c["name"]
+            base["members"] = targets + [self.user_name]
+        else:
+            targets = [c["name"]]
+        if not targets:
+            msg["status"] = "sent"
+            return
+        state = {"left": len(targets), "ok": True}
+        mid = msg["id"]
+
+        def done(ok):
+            state["left"] -= 1
+            state["ok"] = state["ok"] and ok
+            if state["left"]:
+                return
+            m = self._find_msg(cid, mid)
+            # НЕ ставим "read". Только "sent" или "error" по ответу сервера.
+            if m and m.get("status") == "sending":
+                m["status"] = "sent" if state["ok"] else "error"
+            self._set_net_ok(state["ok"])
+            self.save_data()
+            self.refresh()
+        for t in targets:
+            self._post(dict(base, to=t), done)
+
+    def poll_network(self):
+        if not self.net_mode or self._poll_reply is not None or self.user_name in ("", "Я"):
+            return
+        url = QUrl(self._server_url("/updates?to=" + urllib.parse.quote(self.user_name)))
+        req = QNetworkRequest(url)
+        if hasattr(req, "setTransferTimeout"):
+            req.setTransferTimeout(8000)
+        self._poll_reply = self.nam.get(req)
+        self._poll_reply.finished.connect(self._on_poll)
+
+    def _on_poll(self):
+        reply, self._poll_reply = self._poll_reply, None
+        if reply is None:
+            return
+        try:
+            if reply.error() != QNetworkReply.NoError:
+                self._set_net_ok(False)
+                return
+            self._set_net_ok(True)
+            try:
+                data = json.loads(bytes(reply.readAll()).decode("utf-8") or "{}")
+            except (ValueError, UnicodeDecodeError):
+                return
+        finally:
+            reply.deleteLater()
+        got = False
+        for m in (data.get("messages", []) if isinstance(data, dict) else []):
+            got = self._on_net_message(m) or got
+        if got:
+            self.save_data()
+            self.refresh()
+
+    def _on_net_message(self, m):
+        if not isinstance(m, dict):
+            return False
+        gid = str(m.get("mid") or "")
+        if gid:
+            if gid in self._seen_set:
+                return False
+            self._seen_set.add(gid)
+            self.seen.append(gid)
+            if len(self.seen) > 3000:
+                self._seen_set.discard(self.seen.pop(0))
+        sender = str(m.get("from") or "?")
+        text = str(m.get("text") or "")
+        group = m.get("group")
+        if group:
+            group = str(group)
+            cid = self.find_by_name(group, "group")
+            if not cid:
+                members = [x for x in m.get("members", []) if isinstance(x, str) and x != self.user_name]
+                cid = self.create_chat(group, members=members or [sender])
+        else:
+            if sender == self.user_name:
+                return False
+            cid = self.find_by_name(sender, "chat") or self.create_chat(sender)
+        file = None
+        if m.get("file_name") and m.get("file_data"):
+            name = os.path.basename(str(m["file_name"])) or "file"
+            dest = os.path.join(MEDIA_DIR, f"{uuid.uuid4().hex[:8]}_{name}")
+            try:
+                with open(dest, "wb") as fh:
+                    fh.write(base64.b64decode(m["file_data"]))
+                file = {"name": name, "path": dest, "size": os.path.getsize(dest),
+                        "mime": mimetypes.guess_type(name)[0] or "application/octet-stream"}
+            except (OSError, ValueError) as e:
+                print("[net] file save failed:", e)
+        if not text and not file:
+            return False
+        self._receive(cid, text, sender=sender if group else "", file=file,
+                      quote=str(m.get("quote") or ""), quote_author=str(m.get("quote_author") or ""),
+                      forwarded_from=str(m.get("forwarded_from") or ""), do_refresh=False)
+        return True
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.resize(1150, 720)
+        self.setMinimumSize(380, 500)
+        self.view = Messenger(self)
+        self.setCentralWidget(self.view)
+        self.setWindowIcon(self.view.app_icon)
+        self.view._update_title()
+
+    def closeEvent(self, e):
+        self.view.save_data()
+        if self.view.tray:
+            self.view.tray.hide()
+        e.accept()
+
+
+def main():
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    app = QApplication(sys.argv)
+    app.setApplicationName("Мессенджер")
+    win = MainWindow()
+    win.show()
+    sys.exit(app.exec_())
+
+
+if __name__ == "__main__":
+    main()

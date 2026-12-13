@@ -1,0 +1,6 @@
+{
+  "name": "Мессенджер",
+  "description": "Android-клиент мессенджера в стиле Telegram с чатами, группами, Избранным, реакциями, форматированием и пересылкой файлов через HTTP-сервер.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
